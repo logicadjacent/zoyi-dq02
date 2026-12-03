@@ -1,0 +1,22 @@
+ZT-DQ02 open firmware
+Copyright (C) 2026 LogicAdjacent
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, version 3 (see LICENSE).
+
+Additional permission under GNU GPL version 3 section 7
+
+If you modify this Program, or any covered work, by linking or combining it with the Artery
+AT32F403A/407 Firmware Library (or a modified version of that library), containing parts covered
+by the terms of Artery Technology's licence for that library, the licensors of this Program grant
+you additional permission to convey the resulting work. Corresponding Source for a non-source form
+of such a combination shall include the source code for the parts of the Artery library used as
+well as that of the covered work.
+
+Third-party parts
+- Artery AT32F403A/407 Firmware Library: fetched at build time by tools/fetch_third_party.sh and
+  linked into the firmware; Artery Technology's licence.
+- Droid Sans Mono (Apache-2.0) and DejaVu Sans Bold (Bitstream Vera licence): rendered into the
+  firmware's fonts (fw/src/gen/font.c) and shipped with the PC window (remote/internal/assets).
+- fw/src/qr.c follows the procedure of Nayuki's QR Code generator (MIT).
+- The Go modules listed in remote/go.mod: their own licences.

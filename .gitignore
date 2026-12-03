@@ -1,0 +1,12 @@
+third_party/
+build/
+*.log
+__pycache__/
+remote/zoyi-dq02-gui
+remote/zoyi-dq02-cli
+remote/dist/
+sdk/c/example
+sdk/c/example.exe
+sdk/python/.pytest_cache/
+sdk/python/dist/
+sdk/python/*.egg-info/

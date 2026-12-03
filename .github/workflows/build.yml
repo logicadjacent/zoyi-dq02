@@ -1,0 +1,139 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    # Arch's arm-none-eabi-gcc is the toolchain the releases are built and tested with.
+    container: archlinux:latest
+    steps:
+      - name: Toolchain
+        run: pacman -Syu --noconfirm --needed arm-none-eabi-gcc arm-none-eabi-newlib cmake ninja python git
+      - uses: actions/checkout@v4
+      - name: Version
+        id: ver
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          ver=$(sed -n 's/^ *set(FW_VERSION "\(.*\)")/\1/p' fw/CMakeLists.txt)
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF_NAME#v}" != "$ver" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match FW_VERSION $ver in fw/CMakeLists.txt"; exit 1
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+      - name: Artery BSP
+        run: tools/fetch_third_party.sh
+      - name: Build
+        run: |
+          cmake -S fw -B fw/build -G Ninja
+          cmake --build fw/build
+          mkdir -p dist
+          cp fw/build/zt_dq02_fw.bin dist/zt-dq02-${{ steps.ver.outputs.version }}.bin
+          cp fw/build/zt_dq02_fw.elf dist/zt-dq02-${{ steps.ver.outputs.version }}.elf
+          cp fw/build/zt_dq02_fw.map dist/zt-dq02-${{ steps.ver.outputs.version }}.map
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: dist/*.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-debug
+          path: |
+            dist/*.elf
+            dist/*.map
+
+  pc-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: remote/go.mod
+          cache-dependency-path: remote/go.sum
+      - name: GLFW / OpenGL headers
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev xorg-dev
+      - name: Test
+        run: make -C remote test
+      - name: Build
+        run: |
+          make -C remote
+          mkdir -p dist/zoyi-dq02
+          cp remote/zoyi-dq02-gui remote/zoyi-dq02-cli remote/README.md LICENSE NOTICE dist/zoyi-dq02/
+          tar -C dist -czf dist/zoyi-dq02-linux-amd64.tar.gz zoyi-dq02
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc-linux
+          path: dist/*.tar.gz
+
+  pc-windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: remote/go.mod
+          cache-dependency-path: remote/go.sum
+      - name: mingw-w64
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 zip
+      - name: Build
+        run: |
+          make -C remote windows
+          mkdir -p dist/zoyi-dq02
+          cp remote/dist/*.exe remote/README.md LICENSE NOTICE dist/zoyi-dq02/
+          (cd dist && zip -r zoyi-dq02-windows-amd64.zip zoyi-dq02)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc-windows
+          path: dist/*.zip
+
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: C SDK
+        run: make -C sdk/c
+      - name: Python package
+        run: |
+          python -m pip install build pytest pyserial
+          python -m build sdk/python --outdir dist
+          python -m pytest sdk/python/tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-python
+          path: dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [firmware, pc-linux, pc-windows, sdk]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Release notes
+        run: |
+          # the CHANGELOG section of this version, up to the next "## " heading
+          awk -v h="## ${GITHUB_REF_NAME}" '$0 == h {on = 1; next} on && /^## / {exit} on' CHANGELOG.md > notes.md
+          test -s notes.md || echo "See CHANGELOG.md." > notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -f assets/*.map
+          ls -l assets
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md assets/*

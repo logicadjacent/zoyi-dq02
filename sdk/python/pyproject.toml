@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zoyi-dq02"
+version = "1.2.0"
+description = "USB access to a ZOYI ZT-DQ02 LCR meter running the open firmware"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = ["pyserial>=3.4"]
+
+[tool.setuptools]
+packages = ["zoyi"]
