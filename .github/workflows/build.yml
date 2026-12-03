@@ -107,6 +107,7 @@ jobs:
         run: |
           python -m pip install build pytest pyserial
           python -m build sdk/python --outdir dist
+          python -m pip install dist/*.whl
           python -m pytest sdk/python/tests
       - uses: actions/upload-artifact@v4
         with:
