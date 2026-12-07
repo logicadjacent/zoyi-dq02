@@ -77,12 +77,36 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # setup-go's cache key would be the same as pc-linux's; that job saves first, so this one
+      # would restore a cache without its own (cgo, mingw) packages. It gets its own key instead.
       - uses: actions/setup-go@v5
         with:
           go-version-file: remote/go.mod
-          cache-dependency-path: remote/go.sum
+          cache: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-windows-${{ hashFiles('remote/go.sum') }}-${{ github.sha }}
+          restore-keys: go-windows-${{ hashFiles('remote/go.sum') }}-
+      # The mingw packages from the Ubuntu mirror once took 19 minutes: keep the .deb files.
+      - id: img
+        run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: debs
+        with:
+          path: ~/debs
+          key: mingw-debs-${{ steps.img.outputs.os }}-v1
       - name: mingw-w64
-        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 zip
+        run: |
+          if [ -n "$(ls ~/debs/*.deb 2>/dev/null)" ] && sudo dpkg -i ~/debs/*.deb; then exit 0; fi
+          mkdir -p ~/debs
+          sudo apt-get update
+          sudo apt-get install -y --download-only -o Dir::Cache::archives="$HOME/debs" gcc-mingw-w64-x86-64 zip
+          sudo apt-get install -y -f -o Dir::Cache::archives="$HOME/debs" gcc-mingw-w64-x86-64 zip
+          sudo chown -R "$USER" ~/debs
+          rm -rf ~/debs/partial ~/debs/lock
       - name: Build
         run: |
           make -C remote windows
