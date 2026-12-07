@@ -22,7 +22,7 @@ typedef struct { uint8_t pic; const char *head, *text; } hpage_t;
     "100 kHz: small inductances and large capacitors need the Kelvin clips; long leads add their own L and C.\n" \
     "USB: the PC's ground is the meter's ground; other mains equipment on the part makes a loop." }
 #define PG_SIG_LIMITS { PIC_NONE, "Limits and side effects", \
-    "Kelvin input (Hpot-Lpot): about 1.6 V p-p at gain x1, damage limit unknown: stay under 1 V, divide larger signals (10:1).\n" \
+    "Kelvin input (Hpot-Lpot): linear to about 0.35 V peak; below about -0.35 V the front end clips without a CLIP warning (the trace flattens). Damage limit unknown: stay under 1 V, divide larger signals (10:1).\n" \
     "Lcur is NOT ground: it is held at the meter's own level and pushed a generator by several volts. Leave it open, or couple through a capacitor.\n" \
     "Hpot/Lpot and the battery input shifted a 400 mV source by about 100 mV DC.\n" \
     "USB: the PC's ground is the meter's ground." }
@@ -57,15 +57,19 @@ static const hpage_t h_gen[] = {
     { PIC_NONE, "Limits and side effects", "Into other equipment, use a series capacitor: the output may carry a DC level of the meter's own. The LCR drive path filters: the level falls off near 100 kHz. Small levels (1-5 mV) are a few DAC steps: noisier.\nUSB: the PC's ground is the meter's ground." } };
 static const hpage_t h_scope[] = {
     { PIC_SOURCE, "Input: KELVIN", "Hpot (red) on the signal, Lpot (black) on its ground. Hcur and Lcur stay open (unless the generator is used: Hcur out). DC coupled, gain set automatically." },
-    { PIC_BATSRC, "Input: BATx35 / x385", "The battery plug as an AC-coupled input for small signals: about ±47 mV (x35) or ±4.3 mV (x385) full scale. Red = signal, black = ground. IN chooses." },
+    { PIC_BATSRC, "Input: BATTERY", "The battery plug as an AC-coupled input for small signals: about ±47 mV full scale. Red = signal, black = ground. IN chooses." },
+    { PIC_NONE, "Readouts", "Vpp, Vrms (AC) and the frequency are averages over 0.5 s; the trace itself is live. The automatic scale stops at Settings > Scope min. scale, so noise alone does not fill the screen." },
     PG_SIG_LIMITS };
 static const hpage_t h_logic[] = {
     { PIC_LOGIC, "Logic analyzer wiring", "CH1: Hpot on the signal, Lpot on its ground. CH2 (off until switched on): through 10 kΩ or more into Lcur. Hcur stays open, except for TEST." },
-    { PIC_NONE, "Logic levels", "The input takes about 1.6 V p-p: bring 3.3 V or 5 V logic down with a divider, e.g. 10 k over 2.2 k (3.3 V gives 0.6 V). Thresholds follow the signal. I2C / SPI: CH1 data, CH2 clock (PINS swaps)." },
+    { PIC_NONE, "Logic levels", "The input is linear to about 0.35 V peak (more only clips, which a threshold does not mind): bring 3.3 V or 5 V logic down with a divider, e.g. 10 k over 2.2 k (3.3 V gives 0.6 V). Thresholds follow the signal. I2C / SPI: CH1 data, CH2 clock (PINS swaps)." },
     { PIC_KELVIN, "TEST", "TEST sends \"Hello 123\" as UART on Hcur. Clip any part in normally (red and black): both channels then see it. A quick check of the wiring and the settings." },
-    { PIC_NONE, "Limits and side effects", "CH2 (Lcur) is held at the meter's own level: it pushed a signal generator by several volts. Keep it off unless needed, always through a resistor.\nAbout 8 samples per bit are needed: 115200 Bd at 1 MS/s, I2C 100 kHz. Input damage limit unknown: stay under 1 V." } };
+    { PIC_NONE, "Display", "INV: the line's own logic is inverted (e.g. RS-232 levels); TTL needs none. CR, LF and CR+LF each start a new line. HOLD stops the capture and the decoding; released, both start over." },
+    { PIC_NONE, "Logic probe", "HOLD long: Hold, Probe 1, Probe 2. A probed channel beeps as an old pen probe: high when it goes to 1, low when it goes to 0, a steady middle tone while it keeps changing (40 Hz and up). Its number is lit. Probe 2 switches CH2 on." },
+    { PIC_NONE, "Limits and side effects", "CH2 (Lcur) is held at the meter's own level: it pushed a signal generator by several volts. Keep it off unless needed, always through a resistor.\n115200 Bd works at 500 kS/s (the default); I2C 100 kHz needs 1 MS/s. Input damage limit unknown: stay under 1 V." } };
 static const hpage_t h_fft[] = {
     { PIC_SOURCE, "Spectrum input", "As the oscilloscope: Hpot (red) on the signal, Lpot (black) on its ground, or the battery plug for small AC signals (IN). The generator (Hcur) can feed a device under test for THD." },
+    { PIC_NONE, "Scale and waterfall", "SCALE AUTO: the top follows the peak, never below Settings > Spectrum min. top. MAN: between MIN and MAX (changing either switches to MAN). Below the spectrum: the last 8 s, a row every 0.5 s, in the scale's colours." },
     PG_SIG_LIMITS };
 static const hpage_t h_sweep[] = {
     { PIC_LOOP, "Frequency response", "Hcur drives the device's input, Hpot reads its output, Lpot (and Lcur) on its ground. Measure a straight wire Hcur-Hpot first and set it as 0 dB (REL): the meter's own filters drop out." },
@@ -76,7 +80,7 @@ static const hpage_t h_lat[] = {
     { PIC_SPEAKER, "Latency: acoustic", "With OUT = speaker the buzzer plays the sequence too: hold a microphone or the device's mic near it and bring its output to Hpot/Lpot. The air path (about 3 ms per metre) is included." },
     PG_SIG_LIMITS };
 static const hpage_t h_dtmf[] = {
-    { PIC_SOURCE, "Audio in", "Phone or radio audio onto Hpot (red) and Lpot (black), or the battery plug (IN: BAT, AC coupled). Line level (a few volts) needs a 10:1 divider. The bars show the 8 tones." },
+    { PIC_SOURCE, "Audio in", "Phone or radio audio onto Hpot (red) and Lpot (black), or the battery plug (IN: BAT, AC coupled). Line level (a few volts) needs a 10:1 divider. The bars show the 8 tones in dBV, on the same automatic scale as the spectrum (Settings > Spectrum min. top). A digit counts once until the tone stops for 50 ms." },
     PG_SIG_LIMITS };
 static const hpage_t h_ir[] = {
     { PIC_IRRX, "IR receiver", "A receiver module (TSOP...) needs its own 3-5 V supply: its output through a divider onto Hpot, its ground onto Lpot. Or a bare photodiode across Hpot/Lpot (sees the carrier)." },
@@ -84,7 +88,7 @@ static const hpage_t h_ir[] = {
     PG_SIG_LIMITS };
 static const hpage_t h_ham[] = {
     { PIC_SOURCE, "Radio audio", "Receiver speaker or line out onto Hpot (red) and Lpot (black); a 10:1 divider for line level. Or the battery plug (IN: BAT) for small signals. Tune the tone into the spectrum." },
-    { PIC_NONE, "Modes", "X/D/Q: next mode (long: list). FUNC: automatic tone on/off. CW, RTTY, PSK, APRS, Hell, SSTV. SSTV fills the screen; FREQ chooses a mode for a manual start." },
+    { PIC_NONE, "Modes", "X/D/Q: next mode (long: list). FUNC: automatic tone on/off. CW, RTTY, PSK, APRS, Hell, SSTV. SSTV fills the screen; FREQ chooses a mode for a manual start.\nRTTY POL NORM: mark is the higher tone (fldigi, USB); REV for LSB (mark 2125, space 2295 Hz)." },
     PG_SIG_LIMITS };
 
 static const hpage_t h_timer[] = {

@@ -5,4 +5,4 @@ from .screen import Screen, decode_screen
 
 __all__ = ["Meter", "MeterError", "Reading", "Screen", "MODES", "KEYS", "HAM_MODES", "find_meter", "list_ports",
            "parse_reading", "decode_screen", "format_si"]
-__version__ = "1.2.0"
+__version__ = "1.3.0"

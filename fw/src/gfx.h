@@ -50,6 +50,8 @@ uint8_t gfx_photo_index(int r, int g, int b, int x, int y);   /* dithered */
 #define GFX_GAP 255
 void gfx_trace(int x0, const uint8_t *y, int n, uint8_t c, bool thick);  /* joined columns; GFX_GAP breaks */
 void gfx_bars(int x0, const uint8_t *y, int n, int base, uint8_t c, uint8_t top);
+/* cols x rows cells of cw x ch pixels, row-major; each cell an index (0..15) into ramp (a waterfall) */
+void gfx_cells(int x, int y, int cw, int ch, int cols, int rows, const uint8_t *idx, const uint8_t ramp[16]);
 
 /* Remote screen: while enabled, the drawing calls of each new frame are sent as text lines
  * "@..." (docs/scpi.md). Needs a keep-alive: gfx_mirror(true) at least every 5 s. */

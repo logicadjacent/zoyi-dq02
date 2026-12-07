@@ -278,6 +278,31 @@ void gfx_bars(int x0, const uint8_t *y, int n, int base, uint8_t c, uint8_t top)
     s_depth--;
 }
 
+void gfx_cells(int x, int y, int cw, int ch, int cols, int rows, const uint8_t *idx, const uint8_t ramp[16])
+{
+    static const char hx[] = "0123456789ABCDEF";
+    op("@W %d %d %d %d %d %d ", x, y, cw, ch, cols, rows);
+    if (s_mon && !s_depth && !s_mfull) {        /* the ramp as 16 two-digit indices, then one digit per cell */
+        if (s_mn + 32 + (uint32_t)(cols * rows) + 4 >= MIR_MAX) s_mfull = true;
+        else {
+            for (int i = 0; i < 16; i++) { s_mir[s_mn++] = hx[ramp[i] >> 4]; s_mir[s_mn++] = hx[ramp[i] & 15]; }
+            s_mir[s_mn++] = ' ';
+            for (int i = 0; i < cols * rows; i++) s_mir[s_mn++] = hx[idx[i] & 15];
+            s_mir[s_mn++] = '\n';
+        }
+    }
+    s_depth++;
+    for (int r = 0; r < rows; r++)
+        for (int k = 0; k < cols;) {            /* a run of one colour is one rectangle */
+            const uint8_t c = ramp[idx[r * cols + k] & 15];
+            int e = k + 1;
+            while (e < cols && ramp[idx[r * cols + e] & 15] == c) e++;
+            gfx_rect(x + k * cw, y + r * ch, (e - k) * cw, ch, c);
+            k = e;
+        }
+    s_depth--;
+}
+
 void gfx_disc(int x, int y, int r, uint8_t c)
 {
     op("@D %d %d %d %d\n", x, y, r, c);

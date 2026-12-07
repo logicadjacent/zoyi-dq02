@@ -13,7 +13,7 @@ enum { EQ_AUTO, EQ_SER, EQ_PAR, EQ_COUNT };
 enum { LIM_R, LIM_C, LIM_L, LIM_Z, LIM_BV, LIM_BR, LIM_COUNT };
 enum { GUARD_GREY, GUARD_OL, GUARD_OFF, GUARD_COUNT };
 
-#define SETTINGS_VERSION 5         /* 5: timer; 4: same layout as 3 (rc1), new thermistor default */
+#define SETTINGS_VERSION 8         /* 8: spectrum bottom (in a pad byte); 7: same layout, new scale limit tables; 6: tool scale limits; 5: timer; 4: same layout as 3 (rc1), new thermistor default */
 #define TM_STAGES 6
 #define STARTUP_REMEMBER 0xFF
 
@@ -50,7 +50,19 @@ typedef struct {
     uint8_t tm_rep;             /* start over after the last stage */
     uint8_t tm_watch;           /* 1: stopwatch */
     uint8_t pad5;
+    /* v6 */
+    uint8_t sc_min;             /* scope: smallest automatic V/div, index into settings_sc_min[] */
+    uint8_t fft_min;            /* spectrum (and ham): lowest automatic top of scale, index into settings_fft_min[] */
+    uint8_t fft_bot;            /* v8: spectrum: highest automatic bottom of scale, index into settings_fft_bot[] */
+    uint8_t pad6;
 } settings_t;
+#define SETTINGS_V5_SIZE 88     /* payload of version 5 */
+#define SC_MIN_N 8
+#define FFT_MIN_N 8
+#define FFT_BOT_N 8
+extern const float settings_sc_min[SC_MIN_N];     /* V/div, 0 = none (the noise floor) */
+extern const float settings_fft_min[FFT_MIN_N];   /* dBV, -999 = none */
+extern const float settings_fft_bot[FFT_BOT_N];   /* dBV, -999 = none (120 dB below the top) */
 #define SETTINGS_V4_SIZE 72     /* payload of versions 3 and 4 */
 #define SETTINGS_V2_SIZE 36     /* payload of version 2 (it ended at pad[3] + 2 bytes of padding) */
 

@@ -8,7 +8,12 @@
 
 _Static_assert(offsetof(settings_t, nav_arrows) == 34 && offsetof(settings_t, nav_arrows) + 2 == SETTINGS_V2_SIZE, "v2 layout");
 
+_Static_assert(offsetof(settings_t, sc_min) == SETTINGS_V5_SIZE, "v5 layout");
+
 settings_t g_set;
+const float settings_sc_min[SC_MIN_N] = { 0, 1e-3f, 2e-3f, 5e-3f, 10e-3f, 20e-3f, 50e-3f, 100e-3f };
+const float settings_fft_min[FFT_MIN_N] = { -999, -70, -60, -50, -40, -30, -20, -10 };
+const float settings_fft_bot[FFT_BOT_N] = { -999, -120, -110, -100, -90, -80, -70, -60 };
 static settings_t s_saved;
 static bool s_migrated;
 
@@ -36,6 +41,14 @@ static void v5_defaults(settings_t *s)
     s->pad5 = 0;
 }
 
+static void v6_defaults(settings_t *s)
+{
+    s->sc_min = 7;                      /* 100 mV/div: the input is linear to about 0.35 V */
+    s->fft_min = 7;                     /* -10 dBV */
+    s->fft_bot = 5;                     /* -80 dBV: the input noise (about -70 dBV) stays near the bottom */
+    s->pad6 = 0;
+}
+
 void settings_defaults(settings_t *s)
 {
     memset(s, 0, sizeof *s);
@@ -58,12 +71,16 @@ void settings_defaults(settings_t *s)
     memcpy(s->lim_hi, hi, sizeof hi);       /* R 2 M, C 0.1 F, L 100 H, Z 5 M, 100 V, 200 ohm */
     v3_defaults(s);
     v5_defaults(s);
+    v6_defaults(s);
 }
 
 static void sanitize(settings_t *s)
 {
     settings_t d;
     settings_defaults(&d);
+    if (s->sc_min >= SC_MIN_N) s->sc_min = d.sc_min;
+    if (s->fft_min >= FFT_MIN_N) s->fft_min = d.fft_min;
+    if (s->fft_bot >= FFT_BOT_N) s->fft_bot = d.fft_bot;
     if (s->tm_n < 1 || s->tm_n > TM_STAGES) s->tm_n = 1;
     for (int i = 0; i < TM_STAGES; i++) if (!s->tm_s[i]) s->tm_s[i] = d.tm_s[i];
     s->tm_rep = s->tm_rep ? 1 : 0;
@@ -102,6 +119,15 @@ void settings_load(void)
     _Static_assert(__builtin_offsetof(settings_t, tm_s) == SETTINGS_V4_SIZE, "v4 layout");
     bool found = nv_load(NV_SETTINGS, SETTINGS_VERSION, &t, sizeof t) == sizeof t;
     if (!found) settings_defaults(&t);      /* older records leave the new fields at their defaults */
+    if (!found && nv_load(NV_SETTINGS, 7, &t, sizeof t) == sizeof t) {      /* 1.3.0-rc4: the new field was padding */
+        t.fft_bot = 5; t.pad6 = 0;
+        found = s_migrated = true;
+    }
+    if (!found && nv_load(NV_SETTINGS, 6, &t, sizeof t) == sizeof t) {      /* 1.3.0 rc1-rc3: the limit indices meant other values */
+        v6_defaults(&t);
+        found = s_migrated = true;
+    }
+    if (!found && nv_load(NV_SETTINGS, 5, &t, sizeof t) == SETTINGS_V5_SIZE) found = s_migrated = true;
     if (!found && nv_load(NV_SETTINGS, 4, &t, sizeof t) == SETTINGS_V4_SIZE) found = s_migrated = true;
     if (!found && nv_load(NV_SETTINGS, 3, &t, sizeof t) == SETTINGS_V4_SIZE) {     /* 1.1.0-rc1 */
         if (t.th_type == 0 && t.th_n == 0) t.th_type = 5;                   /* the old default: now 50k B3950 */

@@ -12,6 +12,7 @@ void backlight_set(uint32_t percent);
 void buzzer_beep(uint32_t ms);          /* non-blocking */
 void buzzer_alarm(uint32_t ms);         /* the same, audible also with the key beep muted */
 void buzzer_tone(bool on);              /* continuous tone (continuity) */
+void buzzer_note(uint32_t ms, uint32_t hz);     /* a beep at another pitch (logic probe); quiet when muted */
 void buzzer_set_volume(uint32_t percent);
 void power_off(void);                   /* releases the power latch */
 /* latency tool: the speaker follows a +-1 pattern at the given timer divider (board.c) */

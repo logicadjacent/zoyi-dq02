@@ -27,6 +27,7 @@ typedef struct {
     int nblk;
     char cand;
     int cand_n;
+    int miss;               /* blocks in a row without the current digit */
     float q[8][2];
     int k;
     double e;               /* energy of the block */
@@ -154,11 +155,20 @@ typedef struct {
     bool rev;
     int psk_rate;                       /* 31 or 63 */
     union { cw_t cw; rtty_t rtty; psk_t psk; aprs_t aprs; hell_t hell; sstv_t sstv; } u;
+    float tune_cand;                    /* automatic tone: the last estimate, waiting for a second one */
+    int tune_n;
 } ham_t;
 void ham_init(ham_t *h, int mode);
 void ham_retune(ham_t *h);              /* after a change of tone or parameters */
 void ham_feed(ham_t *h, const int16_t *x, int n);
 float ham_wpm(const ham_t *h);
+/* Spectrum of the last HAM_SPEC_N samples (hist is a ring, head the oldest): spec = dB above the
+ * floor + 6, 0..60, per bin of DEC_FS / HAM_SPEC_N; re and im are work space. Returns the floor
+ * in dB of counts^2 (spec 0 is that + 6). */
+#define HAM_SPEC_N 512
+float ham_spectrum(const int16_t *hist, int head, float *re, float *im, uint8_t *spec);
+/* automatic tone from that spectrum (every 250 ms) */
+void ham_autotune(ham_t *h, const uint8_t *spec, float bin_hz);
 
 const ir_code_t *dec_ir_last(void);     /* ui_decode.c: NULL unless the IR tool has a frame */
 

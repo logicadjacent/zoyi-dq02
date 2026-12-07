@@ -1,6 +1,6 @@
-<p align="center"><img src="docs/img/banner.png" alt="ZT-DQ02 open firmware: 18 modes" width="100%"></p>
+<p align="center"><img src="docs/img/banner.png" alt="Zoyi ZT-DQ02 open firmware: 18 modes" width="100%"></p>
 
-# ZT-DQ02 open firmware
+# Zoyi ZT-DQ02 open firmware
 
 A from-scratch firmware for the **ZOYI ZT-DQ02** handheld LCR meter. It does everything the stock
 firmware does, measures more steadily, and adds a signal generator, an oscilloscope, a logic
@@ -32,9 +32,9 @@ Settings > Modes hides any of them.
 | | Mode | |
 |---|---|---|
 | <img src="docs/img/icons/gen.png" width="40"> | **Generator** | Sine, square, triangle, saw or noise from 10 Hz to 100 kHz, 1 mV to 0.6 V, with adjustable duty. |
-| <img src="docs/img/icons/scope.png" width="40"> | **Oscilloscope** | Up to 640 kS/s, 50 µs to 50 ms/div, with automatic gain, a trigger and single shot. Shows Vpp, Vrms and frequency, with the generator on the same screen. |
-| <img src="docs/img/icons/logic.png" width="40"> | **Logic analyzer** | Two channels at up to 1.7 MS/s, decoding UART (auto baud), I2C, SPI, 1-Wire and CAN, plus a timing view. A TEST output checks the wiring. |
-| <img src="docs/img/icons/fft.png" width="40"> | **Spectrum** | 2048-point FFT with a span from 1 to 400 kHz, the peak, THD and SINAD. |
+| <img src="docs/img/icons/scope.png" width="40"> | **Oscilloscope** | Up to 640 kS/s, 50 µs to 50 ms/div, with automatic gain, a trigger and single shot. Shows Vpp, Vrms and frequency, with the generator on the same screen. Volts checked against a PicoScope. |
+| <img src="docs/img/icons/logic.png" width="40"> | **Logic analyzer** | Two channels at up to 1.7 MS/s, decoding UART (auto baud), I2C, SPI, 1-Wire and CAN, plus a timing view and a beeping logic probe. A TEST output checks the wiring. |
+| <img src="docs/img/icons/fft.png" width="40"> | **Spectrum** | 2048-point FFT with a span from 1 to 400 kHz, the peak, THD and SINAD, and a waterfall of the last 8 seconds. |
 | <img src="docs/img/icons/sweep.png" width="40"> | **Sweep** | Frequency response of a filter or amplifier with a stepped sine, a 0 dB reference and a cursor. |
 | <img src="docs/img/icons/lat.png" width="40"> | **Latency** | The delay through a device (21–341 ms) from a correlated pseudo-random sequence. It can also play the sequence on the speaker, to include the acoustic path. |
 
@@ -73,17 +73,18 @@ Settings > Modes hides any of them.
 
 ## Status
 
-v1.2.0 runs on the meter every day. Tried on real hardware:
+v1.3.0 runs on the meter every day. Tried on real hardware:
 - the LCR, ECAP and battery modes
 - the screens and settings
-- thermistor readings
-- the logic analyzer
-- the IR remote decoder
+- the thermistor, with a PT100 sensor and a generic 50k NTC
+- the oscilloscope's volts on both inputs, against a PicoScope
+- the logic analyzer, including UART from a USB-serial adapter at 115200
+- the IR remote and DTMF decoders
+- the ham radio modes, from a PC's line output (fldigi, QSSTV)
 - the help pages and the timer
 
 Checked only against synthesized signals (host tests and a simulator):
-- the remaining protocol decoders of the logic analyzer, including CAN
-- DTMF and the ham radio modes
+- I2C, SPI, 1-Wire and CAN on the logic analyzer
 - serial on real Windows
 
 Known limits:
@@ -92,8 +93,8 @@ Known limits:
   cable for those.
 - **Absolute accuracy** rests on the meter's factory calibration tables. No precision reference has
   been used.
-- **Signal tools:** the volt readings are uncalibrated (±10 % or more). Keep the inputs below ±1 V;
-  the damage limit is unknown.
+- **Signal tools:** the Kelvin input is linear to about ±0.35 V; bring logic levels down with a
+  divider. Keep the inputs below ±1 V; the damage limit is unknown.
 
 ## Safety
 

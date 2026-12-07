@@ -275,6 +275,19 @@ func (r *Renderer) MeterScreen(fr *meter.Frame, pal []meter.RGB, x, y, s float32
 				gx, gy := float32(math.Round(float64(X(a[0])))), float32(math.Round(float64(Y(a[1]))))
 				r.quad(gx, gy, gx+n, gy+n, g.u0, g.v0, g.u1, g.v1, RGBA(255, 255, 255, 255))
 			}
+		case meter.OpCells:
+			cw, ch, cols := float32(a[2])*s, float32(a[3])*s, a[4]
+			for row := range a[5] {
+				for k := 0; k < cols; { // a run of one colour is one rectangle
+					c := o.Ramp[o.Ys[row*cols+k]&15]
+					e := k + 1
+					for e < cols && o.Ramp[o.Ys[row*cols+e]&15] == c {
+						e++
+					}
+					r.Fill(X(a[0])+float32(k)*cw, Y(a[1])+float32(row)*ch, float32(e-k)*cw, ch, col(int(c)))
+					k = e
+				}
+			}
 		case meter.OpBits:
 			w, h, sc, c := a[2], a[3], float32(a[4]), col(a[5])
 			for row := range h {

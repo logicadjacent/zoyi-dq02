@@ -4,7 +4,7 @@ project(zt_dq02_fw C ASM)
 
 # Override with -DFW_VERSION=x.y.z; not cached so bumping it here always takes effect.
 if(NOT DEFINED FW_VERSION)
-  set(FW_VERSION "1.2.0")
+  set(FW_VERSION "1.3.0")
 endif()
 # Date shown next to the version: the last commit's, else the build day.
 if(NOT DEFINED FW_DATE)

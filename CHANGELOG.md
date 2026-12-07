@@ -1,5 +1,50 @@
 # Changelog
 
+## v1.3.0
+
+**Signal input, checked against a PicoScope**
+- The volt readings of the signal tools were half the real value on the Kelvin input: the input
+  amplifier's gain is 1, not 2. KELVIN now reads within 1–2 %, BATTERY within 0.5 %.
+- The tools' second input is **BATTERY** (×35, about ±47 mV). The ×385 input is gone.
+- The Kelvin input is shown the right way up; it is linear to about ±0.35 V.
+
+**Oscilloscope and spectrum**
+- Scope readouts are averaged over 0.5 s and stay in fixed columns.
+- Settings > **Scope min. scale** (default 100 mV/div), **Spectrum min. top** (default −10 dBV)
+  and **Spectrum bottom** (default −80 dBV) keep noise alone from filling the screen. DTMF and the
+  ham modes follow the same scale.
+- Spectrum: a manual scale (SCALE MIN MAX) and a **waterfall** of the last 8 s, also in the PC
+  window.
+- **SETUP long** opens the settings from every tool, and leaving them returns to the tool.
+
+**Logic analyzer**
+- UART at 115200 from a 3.3 V USB-serial adapter decodes cleanly: typing, pastes and bursts.
+  - The decoder measures the edge skew of an overdriven input and samples in the middle of the bit.
+  - A line at rest keeps its thresholds, so typing with pauses no longer turns noise into text.
+  - The keys typed before the automatic baud rate is found are decoded afterwards.
+- **Logic probe:** HOLD long > Probe 1 / Probe 2. A short high beep when the line goes to 1, a
+  low one when it goes to 0, a steady middle tone while it keeps changing.
+- HOLD stops the capture and the decoding. CR, LF and CR+LF each end a line. Starts at 500 kS/s
+  with a 1 s span. A lighter interrupt handles dense text at 1 MS/s.
+
+**Decoders**
+- DTMF: a long tone no longer repeats its digit. The bars are in dBV with an automatic scale.
+- RTTY: POL NORM means mark is the higher tone, as fldigi sends in USB. REV is the LSB convention.
+- Ham: the automatic tone no longer jumps between PSK sidebands. The gain rises more slowly.
+
+**Other**
+- Settings record version 8: your settings are kept, the new entries start at their defaults.
+- `TOOL:INP 0|1`, `LOGIC:SET PROBE`, `@W` (the waterfall) over USB.
+
+**Tried on the meter in this release:**
+- the scope's volts on both inputs, against a PicoScope;
+- the thermistor with a PT100 sensor and a generic 50k NTC;
+- DTMF, and the ham radio modes from a PC's line output (fldigi, QSSTV);
+- the logic analyzer's UART with a USB-serial adapter.
+
+**Still checked only against synthesized signals:** I2C, SPI, 1-Wire and CAN on the logic
+analyzer; serial on real Windows.
+
 ## v1.2.0
 
 The first public release.

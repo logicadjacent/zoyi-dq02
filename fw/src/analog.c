@@ -449,7 +449,7 @@ void an_tools_input(int input, uint8_t gain_idx)
         gpio_bits_reset(GPIOC, GPIO_PINS_2 | GPIO_PINS_3);
         adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1, ADC_SAMPLETIME_1_5);
         an_set_pga(1, gain_idx);
-    } else adc_ordinary_channel_set(ADC1, input == AN_IN_BATT385 ? ADC_CHANNEL_11 : ADC_CHANNEL_10, 1, ADC_SAMPLETIME_1_5);
+    } else adc_ordinary_channel_set(ADC1, ADC_CHANNEL_10, 1, ADC_SAMPLETIME_1_5);   /* battery input, x35 */
 }
 
 static uint32_t s_cap_n;
@@ -614,6 +614,7 @@ void DMA1_Channel1_IRQHandler(void)
 bool an_cap_done(void) { return DMA1_CHANNEL1->dtcnt == 0; }
 uint32_t an_cap_left(void) { return DMA1_CHANNEL1->dtcnt; }
 const uint16_t *an_cap_data(void) { return s_cap; }
+void *an_tools_scratch(size_t *n) { *n = sizeof s_buf; return s_buf; }
 
 /* ---- meter supply: PA3 on ADC2, divider 1:2 (as stock) ---- */
 float an_meter_battery(void)

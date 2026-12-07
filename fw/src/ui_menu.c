@@ -8,7 +8,7 @@
 #include <string.h>
 
 /* ---- settings menu (scrolling, with a help box) ---- */
-enum { M_START, M_ARROWS, M_OKKEY, M_MODES, M_BRIGHT, M_APO, M_KEYBEEP, M_VOL, M_BEEPOHM, M_SPEED, M_GRAPH, M_ZOOM, M_GUARD,
+enum { M_START, M_ARROWS, M_OKKEY, M_MODES, M_BRIGHT, M_APO, M_KEYBEEP, M_VOL, M_BEEPOHM, M_SPEED, M_GRAPH, M_ZOOM, M_SCMIN, M_FFTMIN, M_FFTBOT, M_GUARD,
        M_LIM0, M_LIMN = M_LIM0 + 2 * LIM_COUNT - 1, M_USECAL,
        M_CSHORT, M_COPEN, M_CLOAD, M_CBSHORT, M_CBV, M_CBR, M_CCLEAR, M_DEFAULTS, M_ABOUT, M_LIMITS, M_CALMENU, M_COUNT };
 #define ROWS 4
@@ -17,7 +17,7 @@ enum { M_START, M_ARROWS, M_OKKEY, M_MODES, M_BRIGHT, M_APO, M_KEYBEEP, M_VOL, M
 /* pages: the main list, the modes, the limits, the calibration */
 enum { PG_MAIN, PG_MODES, PG_LIMITS, PG_CAL, PG_COUNT };
 static const uint8_t pg_main[] = { M_START, M_ARROWS, M_OKKEY, M_MODES, M_BRIGHT, M_APO, M_KEYBEEP, M_VOL, M_BEEPOHM, M_SPEED,
-                                   M_GRAPH, M_ZOOM, M_GUARD, M_LIMITS, M_CALMENU, M_DEFAULTS, M_ABOUT };
+                                   M_GRAPH, M_ZOOM, M_SCMIN, M_FFTMIN, M_FFTBOT, M_GUARD, M_LIMITS, M_CALMENU, M_DEFAULTS, M_ABOUT };
 static const uint8_t pg_lim[] = { M_LIM0, M_LIM0 + 1, M_LIM0 + 2, M_LIM0 + 3, M_LIM0 + 4, M_LIM0 + 5, M_LIM0 + 6, M_LIM0 + 7,
                                   M_LIM0 + 8, M_LIM0 + 9, M_LIM0 + 10, M_LIM0 + 11 };
 static const uint8_t pg_cal[] = { M_USECAL, M_CSHORT, M_COPEN, M_CLOAD, M_CBSHORT, M_CBV, M_CBR, M_CCLEAR };
@@ -47,6 +47,9 @@ static const item_t k_item[M_COUNT] = {
     [M_SPEED] = { "Startup speed", IC_SPEED, C_CYAN, "Speed at power-on. QUICK shows every 100 ms block; FAST, MED and SLOW average longer for steadier digits." },
     [M_GRAPH] = { "History graph", IC_SCOPE, C_GREEN, "The dim graph of recent readings behind the value, with the lowest and highest value it shows." },
     [M_ZOOM] = { "Graph min. span", IC_SCOPE, C_GREEN, "The graph never zooms in further than this fraction of the value, so noise does not look like a trend." },
+    [M_SCMIN] = { "Scope min. scale", IC_SCOPE, C_GREEN, "The oscilloscope's automatic scale never zooms in further than this, so noise alone does not fill the screen." },
+    [M_FFTMIN] = { "Spectrum min. top", IC_FFT, C_PINK, "The spectrum's automatic top of scale (also in the ham modes) never goes below this level, so noise alone is not blown up." },
+    [M_FFTBOT] = { "Spectrum bottom", IC_FFT, C_PINK, "The bottom of the spectrum's automatic scale: what lies below it (the input's own noise) is not shown. \"120 dB\": always 120 dB below the top." },
     [M_GUARD] = { "Invalid reading", IC_INFO, C_RED, "What an unstable or out-of-limits reading shows: the last good value in grey, OL, or everything as measured." },
     [M_LIM0 + 0] = { "R min", IC_LIMIT, C_ORANGE, "Readings outside the limits count as invalid (see Invalid reading). Range HIGH ignores them." },
     [M_LIM0 + 1] = { "R max", IC_LIMIT, C_ORANGE, "Readings outside the limits count as invalid (see Invalid reading). Range HIGH ignores them." },
@@ -106,6 +109,9 @@ static void value(int i, char *b, size_t n)
     case M_GRAPH: snprintf(b, n, "%s", g_set.graph ? "on" : "off"); break;
     case M_SPEED: snprintf(b, n, "%s", k_speed_name[g_set.speed]); break;
     case M_ZOOM: snprintf(b, n, "%s", ui_zoom_name(g_set.zoom)); break;
+    case M_SCMIN: if (g_set.sc_min) { fmt_si(b, n, settings_sc_min[g_set.sc_min], "V/div", 1); } else snprintf(b, n, "noise floor"); break;
+    case M_FFTMIN: if (g_set.fft_min) snprintf(b, n, "%.0f dBV", (double)settings_fft_min[g_set.fft_min]); else snprintf(b, n, "noise floor"); break;
+    case M_FFTBOT: if (g_set.fft_bot) snprintf(b, n, "%.0f dBV", (double)settings_fft_bot[g_set.fft_bot]); else snprintf(b, n, "120 dB"); break;
     case M_GUARD: snprintf(b, n, "%s", g_set.guard == GUARD_GREY ? "last, grey" : g_set.guard == GUARD_OL ? "OL" : "show all"); break;
     case M_USECAL: snprintf(b, n, "%s", g_set.use_cal ? "on" : "off (raw)"); break;
     case M_CSHORT: snprintf(b, n, "%s", calib_all(g_cal.has_short) ? "done" : "-"); break;
@@ -283,6 +289,9 @@ static void adjust(int d)
     case M_GRAPH: g_set.graph = !g_set.graph; break;
     case M_SPEED: g_set.speed = (uint8_t)((g_set.speed + SPD_COUNT + d) % SPD_COUNT); break;
     case M_ZOOM: g_set.zoom = (uint8_t)((g_set.zoom + 5 + d) % 5); break;
+    case M_SCMIN: g_set.sc_min = (uint8_t)step_i(g_set.sc_min, d, 1, 0, SC_MIN_N - 1); break;
+    case M_FFTMIN: g_set.fft_min = (uint8_t)step_i(g_set.fft_min, d, 1, 0, FFT_MIN_N - 1); break;
+    case M_FFTBOT: g_set.fft_bot = (uint8_t)step_i(g_set.fft_bot, d, 1, 0, FFT_BOT_N - 1); break;
     case M_GUARD: g_set.guard = (uint8_t)((g_set.guard + GUARD_COUNT + d) % GUARD_COUNT); break;
     case M_USECAL: g_set.use_cal = !g_set.use_cal; break;
     case M_CLOAD: s_load = step_i(s_load, d, 1, 0, CAL_LOADS - 1); break;
@@ -340,11 +349,13 @@ static void run(void)
     }
 }
 
+static int s_ret_tool = -1;                 /* the tool the menu was opened from, -1 = the meter */
+
 static void menu_exit(void)
 {
     int st = settings_save();
-    ui_show(&scr_main);
-    app_changed();
+    if (s_ret_tool >= 0) { const int t = s_ret_tool; s_ret_tool = -1; tool_enter(t); }
+    else { ui_show(&scr_main); app_changed(); }
     if (st != NV_OK) { char t[40]; snprintf(t, sizeof t, "Save failed: %s", nv_strerror(st)); ui_toast(t); }
 }
 
@@ -399,7 +410,14 @@ void menu_open(void)
     memset(s_ptop, 0, sizeof s_ptop);
     s_help_t0 = millis();
     buzzer_tone(false);
+    s_ret_tool = -1;
     ui_show(&scr_menu);
+}
+
+void menu_open_tool(int tool)
+{
+    menu_open();
+    s_ret_tool = tool;
 }
 
 /* ---- calibration run ---- */

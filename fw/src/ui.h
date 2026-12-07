@@ -41,6 +41,7 @@ void popup_draw_over(void);
 void ui_edit_number(const char *title, const char *unit, float value, float min, float max, bool signed_ok,
                     const screen_t *back, void (*done)(float));
 void menu_open(void);
+void menu_open_tool(int tool);      /* from a tool (SETUP long): leaving the menu goes back to it */
 void ui_help_box(int y0, int h, const char *text, uint32_t t0);   /* wrapped, scrolls when long */
 void cal_open(int kind, int load, float actual);
 void game_start(void);

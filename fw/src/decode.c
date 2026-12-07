@@ -1,4 +1,5 @@
 #include "decode.h"
+#include "dsp.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -66,10 +67,13 @@ static void dtmf_block(dtmf_t *d)
     for (int i = 0; i < 4 && ok; i++) if (i != r && pw[i] * 4 > pw[r]) ok = false;
     for (int i = 4; i < 8 && ok; i++) if (i != c && pw[i] * 4 > pw[c]) ok = false;
     if (ok) k = k_dtmf[r][c - 4];
-    /* two blocks in a row (53 ms) make a digit; it has to go away before the next one */
+    /* two blocks in a row (53 ms) make a digit. It is over after two blocks in a row without it
+     * (the standard pause is 40 ms at least): one bad block in a long tone (a gain step, a burst
+     * of noise) used to end it, and the same digit came again. */
     if (k && k == d->cand) d->cand_n++; else { d->cand = k; d->cand_n = 1; }
     if (k && d->cand_n == 2 && d->cur != k) { d->cur = k; dec_text_put(k); }
-    if (!k && d->cand_n >= 1) d->cur = 0;
+    if (k && k == d->cur) d->miss = 0;
+    else if (d->cur && ++d->miss >= 2) { d->cur = 0; d->miss = 0; }
     d->nblk++;
 }
 
@@ -767,13 +771,122 @@ static void sstv_feed(ham_t *h, const int16_t *x, int n)
     }
 }
 
+/* ---- spectrum and automatic tuning ---- */
+float ham_spectrum(const int16_t *hist, int head, float *re, float *im, uint8_t *spec)
+{
+    for (int i = 0; i < HAM_SPEC_N; i++) {
+        re[i] = (float)hist[(head + i) % HAM_SPEC_N] * (0.5f - 0.5f * cosf(TWO_PI * (float)i / HAM_SPEC_N));
+        im[i] = 0;
+    }
+    dsp_fft(re, im, HAM_SPEC_N);
+    float floor_db = 200;
+    for (int i = 1; i < HAM_SPEC_N / 2; i++) {
+        const float p = 10 * log10f(re[i] * re[i] + im[i] * im[i] + 1);
+        re[i] = p;
+        if (p < floor_db) floor_db = p;
+    }
+    spec[0] = 0;
+    for (int i = 1; i < HAM_SPEC_N / 2; i++) {
+        const float v = re[i] - floor_db - 6;
+        spec[i] = (uint8_t)(v < 0 ? 0 : v > 60 ? 60 : v);
+    }
+    return floor_db;
+}
+
+/* the typical bin between a and b */
+static int spec_median(const uint8_t *spec, int a, int b)
+{
+    int hist[61] = { 0 }, n = 0, med = 0;
+    for (int i = a; i <= b && i < HAM_SPEC_N / 2 - 1; i++) { hist[spec[i]]++; n++; }
+    for (int c = 0; med < 60 && c + hist[med] <= n / 2; med++) c += hist[med];
+    return med;
+}
+
+/* strongest peak between f0 and f1, if it stands 15 dB above the typical bin there */
+static float spec_peak(const uint8_t *spec, float bin_hz, float f0, float f1)
+{
+    const int a = (int)(f0 / bin_hz), b = (int)(f1 / bin_hz);
+    int k = a;
+    for (int i = a; i <= b && i < HAM_SPEC_N / 2 - 1; i++) if (spec[i] > spec[k]) k = i;
+    if (spec[k] < spec_median(spec, a, b) + 15) return 0;
+    const float l = spec[k - 1], c = spec[k], r = spec[k + 1];
+    const float d = (l - r) / (2 * (l - 2 * c + r) - 1e-3f);
+    return ((float)k + (d > -1 && d < 1 ? d : 0)) * bin_hz;
+}
+
+/* a move needs two estimates in a row that agree within tol: one odd spectrum does not retune */
+static bool tune_agree(ham_t *h, float *f, float tol)
+{
+    if (h->tune_n && fabsf(*f - h->tune_cand) < tol) {
+        *f = 0.5f * (*f + h->tune_cand);
+        h->tune_n = 0;
+        return true;
+    }
+    h->tune_cand = *f;
+    h->tune_n = 1;
+    return false;
+}
+
+static float spec_at(const uint8_t *spec, float x)     /* between bins */
+{
+    const int k = (int)x;
+    if (k < 1 || k >= HAM_SPEC_N / 2 - 1) return 0;
+    return (float)spec[k] + (x - (float)k) * (float)(spec[k + 1] - spec[k]);
+}
+
+void ham_autotune(ham_t *h, const uint8_t *spec, float bin_hz)
+{
+    float f = 0;
+    switch (h->mode) {
+    case HAM_CW: case HAM_HELL:
+        f = spec_peak(spec, bin_hz, 300, h->mode == HAM_CW ? 1500 : 2500);
+        if (!f || fabsf(f - h->tone) <= 25) { h->tune_n = 0; break; }
+        if (tune_agree(h, &f, 15)) { h->tone = f; ham_retune(h); }
+        break;
+    case HAM_PSK: {
+        /* Locked: the AFC follows the carrier. The spectrum of PSK has its peaks on the sidebands
+         * (+-rate/2 for reversals), so the carrier is the centre of the energy around the peak. */
+        if (h->u.psk.quality > 0.8f) { h->tune_n = 0; break; }
+        f = spec_peak(spec, bin_hz, 300, 2700);
+        if (!f) { h->tune_n = 0; break; }
+        const float rate = h->psk_rate == 63 ? 62.5f : 31.25f;
+        const int k0 = (int)(f / bin_hz + 0.5f), w = (int)(rate / bin_hz) + 1;
+        float sw = 0, sf = 0;
+        for (int k = k0 - w; k <= k0 + w; k++) {
+            if (k < 1 || k >= HAM_SPEC_N / 2) continue;
+            const float p = powf(10.0f, (float)spec[k] / 10);
+            sw += p; sf += p * (float)k;
+        }
+        f = sw > 0 ? sf / sw * bin_hz : f;
+        if (fabsf(f - h->tone) <= 15) { h->tune_n = 0; break; }
+        if (tune_agree(h, &f, 10)) { h->tone = f; ham_retune(h); }
+        break;
+    }
+    case HAM_RTTY: {
+        /* the pair of peaks one shift apart, on a quarter-bin grid (the shift is no whole number of bins) */
+        float best = 0, bk = 0;
+        const float sh = h->shift / 2 / bin_hz;
+        for (float k = 600 / bin_hz; k < 2600 / bin_hz && k + sh < HAM_SPEC_N / 2 - 1; k += 0.25f) {
+            const float a = spec_at(spec, k - sh), b = spec_at(spec, k + sh), m = a < b ? a : b;
+            if (m > best) { best = m; bk = k; }
+        }
+        f = bk * bin_hz;
+        if (best <= (float)spec_median(spec, (int)(400 / bin_hz), (int)(2800 / bin_hz)) + 15 || fabsf(f - h->tone) <= 25) { h->tune_n = 0; break; }
+        if (tune_agree(h, &f, 15)) { h->tone = f; ham_retune(h); }
+        break;
+    }
+    default: break;
+    }
+}
+
 /* ---- dispatch ---- */
 void ham_retune(ham_t *h)
 {
     switch (h->mode) {
     case HAM_CW: osc_set(&h->u.cw.o, h->tone, DEC_FS); lp_set(&h->u.cw.f, 60, DEC_FS); break;
     case HAM_RTTY:
-        osc_set(&h->u.rtty.om, h->tone - h->shift / 2, DEC_FS); osc_set(&h->u.rtty.os, h->tone + h->shift / 2, DEC_FS);
+        /* mark is the higher tone (POL NORM), as fldigi sends it in USB; REV for LSB (2125 / 2295 Hz) */
+        osc_set(&h->u.rtty.om, h->tone + h->shift / 2, DEC_FS); osc_set(&h->u.rtty.os, h->tone - h->shift / 2, DEC_FS);
         lp_set(&h->u.rtty.fm, h->baud * 0.9f, DEC_FS); lp_set(&h->u.rtty.fs, h->baud * 0.9f, DEC_FS);
         h->u.rtty.bitlen = DEC_FS / h->baud;
         break;
@@ -802,6 +915,8 @@ void ham_init(ham_t *h, int mode)
     h->baud = baud > 0 ? baud : 45.45f;
     h->rev = rev;
     h->psk_rate = rate ? rate : 31;
+    h->tune_cand = 0;
+    h->tune_n = 0;
     if (mode == HAM_CW) h->u.cw.dot = 60;
     ham_retune(h);
 }

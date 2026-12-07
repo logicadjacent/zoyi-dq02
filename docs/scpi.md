@@ -37,10 +37,10 @@ Not implemented: the `STATus:*` tree. `FETCh?` uses plain exponent numbers for b
 | `SYST:BATT?`, `SYST:BEEP`, `DISP:BRIG n` | meter supply, beep, backlight |
 | `RECORD` | same as HOLD > Record: prints `RECORD,n,ms,<FETCh? line>` (also sent unasked when chosen on the meter) |
 | `DIAG?`, `PEEK addr` | engine state and frame rate; read one 32-bit word |
-| `TOOL GEN\|SCOPE\|FFT\|SWEEP\|LAT\|DTMF\|IR\|HAM\|LOGIC\|OFF`, `TOOL:STAT?`, `TOOL:INP 0..2` | signal tools |
+| `TOOL GEN\|SCOPE\|FFT\|SWEEP\|LAT\|DTMF\|IR\|HAM\|LOGIC\|OFF`, `TOOL:STAT?`, `TOOL:INP 0\|1` (Kelvin, battery) | signal tools |
 | `GEN hz [volt]`, `GEN OFF` | generator (inside a tool); answers the real frequency; volt 0.001 – 0.6 |
 | `MODE?`, `MODE name` | any entry of the mode list: AUTO R C L Z ECAP BATT THERM GEN SCOPE LOGIC FFT SWEEP LAT DTMF IR HAM |
-| `LOGIC:STATus?`, `LOGIC:SET what value` | logic analyzer state; set PROTO (UART I2C SPI 1-WIRE CAN TIMING), BAUD (0 = auto), RATE (samples/s), INV (0–3, bit per channel), CAN (bit rate), TEST (UART/OFF), CH2 (ON/OFF; off at the start). The decoded text: `DEC:TEXT?` |
+| `LOGIC:STATus?`, `LOGIC:SET what value` | logic analyzer state; set PROTO (UART I2C SPI 1-WIRE CAN TIMING), BAUD (0 = auto), RATE (samples/s), INV (0–3, bit per channel), CAN (bit rate), TEST (UART/OFF), CH2 (ON/OFF; off at the start), PROBE (0–3, bit per channel: the logic probe beeps; `probe` in the status). The decoded text: `DEC:TEXT?` |
 | `TIMER?`, `TIMER START\|PAUSE\|RESET`, `TIMER:STAGes 30,60,…` (`?`), `TIMER:REPeat ON\|OFF`, `TIMER:MODE TIMER\|WATCH` | timer (runs in any mode): `TIMER?` = mode, state (IDLE RUN PAUSE DONE), stage (from 1), ms left in the stage (stopwatch: elapsed), cycles done, repeat. Stages: 1–6, 1–35999 s each, kept in the settings |
 | `SYNC token` | answers `SYNC token`: put it after a command, and every line before it is that command's reply (the SDKs and the remote programs do this) |
 | `DEC:TEXT?`, `DEC:CLEAR`, `DEC:STATus?` | decoded text (newlines as `\n`; no line at all while empty), clear it, decoder state |
@@ -68,6 +68,7 @@ Not implemented: the `STATus:*` tree. `FETCh?` uses plain exponent numbers for b
 | `@H x0 base c top YY..` | bars from each y down to base |
 | `@X x y w h` | clip to the rectangle; `@X 0 0 0 0` = whole screen |
 | `@K x y w h s c HEX` | 1-bit picture (QR codes): w×h bits, row-major, MSB first; each set bit an s×s square |
+| `@W x y cw ch cols rows RAMP HEX` | cells (the spectrum's waterfall): RAMP is 16 colours as two hex digits each, then one hex digit per cell (an index into RAMP), cols × rows, row-major; each cell a cw×ch rectangle |
 | `@M x y id` | built-in colour picture, 56×56 (0 LogicAdjacent, 1 Claude; `remote/internal/assets/img_*.png`) |
 
 The palette line has the fixed colours, including the 48 of the pictures. SSTV pictures are drawn straight into the frame buffer and are not part of the stream: use `SCREEN?` for them.

@@ -1,6 +1,6 @@
 /* Tools: signal generator, oscilloscope, spectrum, frequency sweep, latency.
  * Output: DAC1 through the LCR drive path (Hcur).  Input: Hpot-Lpot, or the AC-coupled
- * battery input (x35 / x385). */
+ * battery input (x35). */
 #include "ui.h"
 #include "app.h"
 #include "analog.h"
@@ -11,14 +11,16 @@
 #include "tools_int.h"
 #include "timer.h"
 #include "settings.h"
+#include "fmt.h"
 #include "gen/icons.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
-/* INA826 gain in front of the PGA: about 2, inferred from the saturation levels (docs/tools.md).
- * Voltages shown here are therefore good to roughly 10 %. */
-#define INA_GAIN 2.0f
+/* INA826 gain in front of the PGA: 1 (no gain resistor). Measured 2026-12-07 against a PicoScope
+ * 2206B on the same node: 1 kHz sine, 100-300 mV, PGA x2 to x100, ratio 1.99-2.01 to the old
+ * value 2 (docs/measurement.md). */
+#define INA_GAIN 1.0f
 #define ADC_LSB (3.3f / 4096.0f)
 
 /* ---- shared state ---- */
@@ -32,12 +34,12 @@ bool tl_hold, tl_clip, tl_restart;
 #define s_clip tl_clip
 #define s_restart tl_restart
 static int s_tool;
-/* small levels for loops into the battery input (x35: about 30 mV rms full scale, x385: 3 mV) */
+/* small levels for loops into the battery input (about 30 mV rms full scale) */
 static const float k_lvl[] = { 0.001f, 0.002f, 0.005f, 0.01f, 0.02f, 0.05f, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f };
 #define N_LVL ((int)(sizeof k_lvl / sizeof *k_lvl))
 static const char *const k_wave[] = { "SINE", "SQUARE", "TRI", "SAW", "NOISE" };
 #define N_WAVE 5
-static const char *const k_in[] = { "KELVIN", "BATx35", "BATx385" };
+static const char *const k_in[AN_IN_COUNT] = { "KELVIN", "BATTERY" };
 static const float k_third[] = { 10, 12.5f, 16, 20, 25, 31.5f, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800,
     1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 1e4f, 12500, 16000, 2e4f, 25000, 31500, 4e4f, 5e4f, 63000, 8e4f, 1e5f };
 #define N_THIRD ((int)(sizeof k_third / sizeof *k_third))
@@ -84,22 +86,27 @@ static bool tool_live(void);                /* latency or sweep running */
 static uint8_t s_gain;                      /* PGA index, KELVIN input */
 float tl_lsb(void)
 {
-    if (s_input == AN_IN_BATT35) return ADC_LSB / 35.0f;
-    if (s_input == AN_IN_BATT385) return ADC_LSB / 385.0f;
+    if (s_input == AN_IN_BATT) return ADC_LSB / 35.0f;   /* measured 2026-12-07: within 0.5 % */
     return ADC_LSB / (INA_GAIN * range_pga_gain[s_gain]);
 }
 
 /* Auto gain on the KELVIN input: more when small, less when close to clipping. */
-bool tl_auto_gain(uint16_t mn, uint16_t mx)
+bool tl_gain_low(uint16_t mn, uint16_t mx)
+{
+    if (s_input != AN_IN_KELVIN || s_gain >= 6) return false;
+    const int num = range_pga_gain[s_gain + 1], den = range_pga_gain[s_gain];
+    const int dev = mx - 2048 > 2048 - mn ? mx - 2048 : 2048 - mn;
+    return dev * num / den < 1500;
+}
+bool tl_auto_gain2(uint16_t mn, uint16_t mx, bool may_rise)
 {
     s_clip = mx >= 4000 || mn <= 95;
     if (s_input != AN_IN_KELVIN) return false;
     if (s_clip && s_gain > 0) { s_gain--; an_tools_input(s_input, s_gain); return true; }
-    const int num = range_pga_gain[s_gain < 6 ? s_gain + 1 : 6], den = range_pga_gain[s_gain];
-    const int dev = mx - 2048 > 2048 - mn ? mx - 2048 : 2048 - mn;
-    if (s_gain < 6 && dev * num / den < 1500) { s_gain++; an_tools_input(s_input, s_gain); return true; }
+    if (may_rise && tl_gain_low(mn, mx)) { s_gain++; an_tools_input(s_input, s_gain); return true; }
     return false;
 }
+bool tl_auto_gain(uint16_t mn, uint16_t mx) { return tl_auto_gain2(mn, mx, true); }
 
 /* ---- field bar: rows of three; with more than two rows the selected row and its
  * neighbour are shown (row 0 alone at the top, otherwise the selected row at the bottom) ---- */
@@ -171,6 +178,14 @@ bool tl_keys(const key_event_t *ev, const field_t *f, int n)
         else if (ev->keys == KEY_FREQ) freq_popup();
         else if (ev->keys == KEY_LEVEL) level_popup();
         else if (ev->keys == KEY_SPEED) speed_popup();
+        else if (ev->keys == KEY_SETUP) {
+            /* the settings, as from the meter: the tool gives the hardware back (calibration needs
+             * the LCR engine) and starts again when the menu is left */
+            const int t = s_tool;
+            tool_leave();
+            app_apply();
+            menu_open_tool(t);
+        }
         else if (ev->keys == KEY_REL) {
             static const pop_item_t h[] = { { "Timer", IC_TIMER, C_GREEN }, { "Help", IC_HELP, C_CYAN } };
             if (s_tool == TOOL_TIMER) ui_popup("REL", h + 1, 1, 0, help_done);
@@ -245,7 +260,7 @@ static void level_popup(void)
     for (int i = 0; i < N_LVL; i++) { lvl_text(s_pn[i], sizeof s_pn[i], k_lvl[i], " "); s_pi[i] = (pop_item_t){ s_pn[i], IC_LIMIT, C_YELLOW }; }
     ui_popup("Level", s_pi, N_LVL, s_lvl, lp_done);
 }
-void tl_c_in(int d) { s_input = (s_input + 3 + d) % 3; an_tools_input(s_input, s_gain); s_restart = true; }
+void tl_c_in(int d) { s_input = (s_input + AN_IN_COUNT + d) % AN_IN_COUNT; an_tools_input(s_input, s_gain); s_restart = true; }
 static void edit_done(float f) { s_freq = f; if (s_gen_on) gen_apply(); }
 static void edit_freq(void) { ui_edit_number("Generator frequency", "Hz", s_freq, 10, 100000, false, k_scr[s_tool], edit_done); }
 
@@ -289,15 +304,18 @@ static bool s_single;                       /* stop (HOLD) after the first trigg
 static uint16_t s_disp[640];
 static float s_fs;
 static bool s_run, s_have;
-static float s_vpp, s_vrms, s_fm, s_mean;
+static float s_vpp, s_vrms, s_fm, s_mean, s_dlsb;  /* s_dlsb: volts per count of the capture in s_disp */
 static uint16_t s_mn, s_mx;
+/* the readouts: means over 500 ms of captures (rms as power), so the digits can be read */
+static struct { int n, nf; float vpp, ms, f; uint32_t t0; bool fresh; } s_acc;
+static void acc_reset(void) { memset(&s_acc, 0, sizeof s_acc); s_acc.fresh = true; }
 static const char *const k_trig[] = { "RISE", "FALL", "FREE" };
 static void g_td(char *b, size_t n)
 {
     const float t = k_tdiv[s_tdiv];
     if (t < 1e-3f) snprintf(b, n, "%gus", (double)roundf(t * 1e6f)); else snprintf(b, n, "%gms", (double)roundf(t * 1e3f));
 }
-static void c_td(int d) { s_tdiv = s_tdiv + d < 0 ? 0 : s_tdiv + d > 9 ? 9 : s_tdiv + d; s_restart = true; }
+static void c_td(int d) { s_tdiv = s_tdiv + d < 0 ? 0 : s_tdiv + d > 9 ? 9 : s_tdiv + d; s_restart = true; acc_reset(); }
 static void g_tr(char *b, size_t n) { snprintf(b, n, "%s", k_trig[s_trig]); }
 static void c_tr(int d) { s_trig = (s_trig + 3 + d) % 3; }
 static void g_run(char *b, size_t n) { snprintf(b, n, "%s", s_single ? "SINGLE" : "AUTO"); }
@@ -328,12 +346,14 @@ static void scope_scale(const uint16_t *x, int n, float mean, float lsb)
     }
     float t = nice125_up(dev * 1.1f * lsb / 4);         /* 4 divisions above the middle */
     if (t < 2 * lsb) t = nice125_up(2 * lsb);           /* noise floor: a couple of counts per division */
+    if (t < settings_sc_min[g_set.sc_min]) t = settings_sc_min[g_set.sc_min];  /* Settings > Scope min. scale */
     s_vdiv_t = t;
     if (!(s_vdiv > 0)) s_vdiv = t;
 }
 
 static void cap_begin(void)
 {
+    if (s_restart) acc_reset();
     s_fs = an_cap_start(32.0f / k_tdiv[s_tdiv], 640, false);
     s_run = true;
     s_restart = false;
@@ -349,13 +369,16 @@ static void poll_scope(void)
     float mean, rms;
     dsp_stats(x, 640, &mean, &rms, &mn, &mx);
     const float lsb = tl_lsb();
-    if (tl_auto_gain(mn, mx)) return;          /* this capture used the old gain */
-    memcpy(s_disp, x, sizeof s_disp);
-    s_mn = mn; s_mx = mx; s_mean = mean;
-    scope_scale(x, 640, mean, lsb);
-    s_vpp = (float)(mx - mn) * lsb;
-    s_vrms = rms * lsb;
-    s_fm = dsp_freq(x, 640, s_fs);
+    if (tl_auto_gain(mn, mx)) { acc_reset(); return; }     /* this capture used the old gain */
+    /* The Kelvin channel comes out inverted (as the logic analyzer's CH1, ui_logic.c): turn it
+     * over, so that up is positive and RISE is a rising edge. The battery input's polarity is
+     * not known and stays as it is. */
+    if (s_input == AN_IN_KELVIN) for (int i = 0; i < 640; i++) s_disp[i] = (uint16_t)(4095 - x[i]);
+    else memcpy(s_disp, x, sizeof s_disp);
+    if (s_input == AN_IN_KELVIN) { const uint16_t t = mn; mn = (uint16_t)(4095 - mx); mx = (uint16_t)(4095 - t); mean = 4095 - mean; }
+    s_mn = mn; s_mx = mx; s_mean = mean; s_dlsb = lsb;
+    scope_scale(s_disp, 640, mean, lsb);
+    const float f = dsp_freq(s_disp, 640, s_fs);
     s_have = true;
     /* trigger point in the first half */
     s_t0 = -1;
@@ -369,8 +392,22 @@ static void poll_scope(void)
             if (arm && p < 0 && v >= 0) { s_t0 = i; break; }
         }
     }
-    if (s_single && (s_trig == 2 || s_t0 >= 0)) s_hold = true;
+    const bool single = s_single && (s_trig == 2 || s_t0 >= 0);
+    if (single) { s_hold = true; acc_reset(); }        /* a single capture shows its own values */
     if (s_t0 < 0) s_t0 = 0;
+    /* readouts: published every 500 ms (the first capture and a single one at once) */
+    const uint32_t now = millis();
+    if (!s_acc.n) s_acc.t0 = now;
+    s_acc.n++;
+    s_acc.vpp += (float)(mx - mn) * lsb;
+    s_acc.ms += rms * lsb * rms * lsb;
+    if (f > 0) { s_acc.f += f; s_acc.nf++; }
+    if (s_acc.fresh || now - s_acc.t0 >= 500) {
+        s_vpp = s_acc.vpp / (float)s_acc.n;
+        s_vrms = sqrtf(s_acc.ms / (float)s_acc.n);
+        s_fm = s_acc.nf * 2 >= s_acc.n ? s_acc.f / (float)s_acc.nf : 0;     /* most captures saw it */
+        memset(&s_acc, 0, sizeof s_acc);
+    }
     ui_redraw();
 }
 
@@ -385,7 +422,7 @@ static void draw_scope(void)
         const int t0 = s_t0;
         s_vdiv += (s_vdiv_t - s_vdiv) * 0.18f;              /* glide, as the history graph */
         if (fabsf(s_vdiv - s_vdiv_t) < 0.002f * s_vdiv_t) s_vdiv = s_vdiv_t;
-        const float half = 4 * s_vdiv / tl_lsb();
+        const float half = 4 * s_vdiv / s_dlsb;
         static uint8_t ys[320];
         for (int px = 0; px < 320; px++) {
             const float v = ((float)s_disp[t0 + px] - s_mean) / half;
@@ -393,11 +430,14 @@ static void draw_scope(void)
             ys[px] = (uint8_t)(y < top ? top : y > top + h ? top + h : y);
         }
         gfx_trace(0, ys, 320, C_GREEN, false);
-        volts(a, sizeof a, s_vpp);
-        volts(b, sizeof b, s_vrms);
-        snprintf(l, sizeof l, "pp %s  rms %s", a, b);
-        gfx_text(4, 162, l, &font_8x16, C_WHITE);
-        if (s_fm > 0) { hz(a, sizeof a, s_fm); gfx_textr(316, 162, a, &font_8x16, C_YELLOW); }
+        /* fixed columns, right-aligned, always 4 digits: the decimal point stays put */
+        gfx_text(2, 162, "pp", &font_8x16, C_GREY);
+        fmt_si(a, sizeof a, s_vpp, "V", 4);
+        gfx_textr(106, 162, a, &font_8x16, C_WHITE);
+        gfx_text(116, 162, "rms", &font_8x16, C_GREY);
+        fmt_si(b, sizeof b, s_vrms, "V", 4);
+        gfx_textr(212, 162, b, &font_8x16, C_WHITE);
+        if (s_fm > 0) { fmt_si(a, sizeof a, s_fm, "Hz", 4); gfx_textr(318, 162, a, &font_8x16, C_YELLOW); }
         volts(a, sizeof a, s_vdiv);
         snprintf(l, sizeof l, "%s/div", a);
         gfx_textr(316, 32, l, &font_8x16, C_DIM);
@@ -425,14 +465,48 @@ void *tl_work(size_t *n) { *n = sizeof s_wk; return s_wk; }
 static int s_pcnt;
 static bool s_fhave;
 static float s_peak_f, s_peak_v, s_thd, s_floor;
+/* vertical scale: AUTO follows the peak (never below Settings > Spectrum min. top), 120 dB deep;
+ * MAN between MIN and MAX */
+static bool s_fman;
+static int s_fmin = -120, s_fmax = 0;      /* dBV, MAN */
+/* waterfall: WF_C x WF_R cells, the newest row on top, one row every 500 ms; a cell holds
+ * dBV + 200 (1 dB steps), so it is drawn with the scale of the moment */
+#define WF_C 160
+#define WF_R 16
+static uint8_t *s_wf;                       /* WF_C * WF_R, in the LCR frame buffers (an_tools_scratch) */
+static int s_wfn;                           /* rows filled */
+static uint32_t s_wft;
 static void g_sp(char *b, size_t n) { hz(b, n, k_span[s_span]); }
-static void c_sp(int d) { s_span = s_span + d < 0 ? 0 : s_span + d > 5 ? 5 : s_span + d; s_restart = true; }
+static void c_sp(int d) { s_span = s_span + d < 0 ? 0 : s_span + d > 5 ? 5 : s_span + d; s_restart = true; s_wfn = 0; }
 static const int k_avg[] = { 1, 4, 16 };
 static void g_av(char *b, size_t n) { snprintf(b, n, "%d", k_avg[s_favg]); }
 static void c_av(int d) { s_favg = (s_favg + 3 + d) % 3; s_restart = true; }
 static void g_lg(char *b, size_t n) { snprintf(b, n, "%s", s_flog ? "LOG" : "LIN"); }
-static void c_lg(int d) { (void)d; s_flog = !s_flog; }
-static const field_t f_fft[] = { { "IN", g_in, c_in }, { "SPAN", g_sp, c_sp }, { "AVG", g_av, c_av }, { "AXIS", g_lg, c_lg }, { "GEN", g_on, c_on }, { "FREQ", g_freq, c_freq } };
+static void c_lg(int d) { (void)d; s_flog = !s_flog; s_wfn = 0; }
+
+static void fft_scale(int *top, int *bot)
+{
+    if (s_fman) { *top = s_fmax; *bot = s_fmin; return; }
+    const float lim = settings_fft_min[g_set.fft_min];
+    float ref = s_fhave ? ceilf(20 * log10f(s_peak_v + 1e-9f) / 10) * 10 : lim > -900 ? lim : -20;
+    if (ref < lim) ref = lim;
+    *top = (int)ref;
+    *bot = *top - 120;
+    /* Settings > Spectrum bottom: the input's own noise stays below the picture */
+    const float b = settings_fft_bot[g_set.fft_bot];
+    if (b > *bot) *bot = (int)b;
+    if (*bot > *top - 20) *bot = *top - 20;
+}
+static void to_manual(void) { if (!s_fman) { fft_scale(&s_fmax, &s_fmin); s_fman = true; } }
+static void g_fs(char *b, size_t n) { snprintf(b, n, "%s", s_fman ? "MAN" : "AUTO"); }
+static void c_fs(int d) { (void)d; if (s_fman) s_fman = false; else to_manual(); }
+static void g_fmn(char *b, size_t n) { int t, l; fft_scale(&t, &l); snprintf(b, n, "%d", l); }
+static void c_fmn(int d) { to_manual(); s_fmin += 10 * d; s_fmin = s_fmin < -180 ? -180 : s_fmin > s_fmax - 10 ? s_fmax - 10 : s_fmin; }
+static void g_fmx(char *b, size_t n) { int t, l; fft_scale(&t, &l); snprintf(b, n, "%d", t); }
+static void c_fmx(int d) { to_manual(); s_fmax += 10 * d; s_fmax = s_fmax > 20 ? 20 : s_fmax < s_fmin + 10 ? s_fmin + 10 : s_fmax; }
+static const field_t f_fft[] = { { "IN", g_in, c_in }, { "SPAN", g_sp, c_sp }, { "AVG", g_av, c_av }, { "AXIS", g_lg, c_lg }, { "GEN", g_on, c_on }, { "FREQ", g_freq, c_freq },
+                                 { "SCALE", g_fs, c_fs }, { "MIN", g_fmn, c_fmn }, { "MAX", g_fmx, c_fmx } };
+#define N_FFT 9
 
 static float bin_tone(float f)              /* power around f (Hann main lobe) */
 {
@@ -440,6 +514,35 @@ static float bin_tone(float f)              /* power around f (Hann main lobe) *
     float s = 0;
     for (int i = k - 3; i <= k + 3; i++) if (i > 1 && i < FN / 2) s += s_pw[i];
     return s;
+}
+
+/* the strongest bin in screen columns [x0, x1) of 320, in dBV */
+static float col_db(float x0, float x1)
+{
+    const int nb = (int)((float)(FN / 2) / 1.28f);
+    float f0, f1;
+    if (s_flog) {
+        const float lmin = 3.0f, r = logf((float)nb / lmin);
+        f0 = lmin * expf(r * x0 / 320); f1 = lmin * expf(r * x1 / 320);
+    } else { f0 = (float)nb * x0 / 320; f1 = (float)nb * x1 / 320; }
+    int i0 = (int)f0, i1 = (int)f1;
+    if (i1 <= i0) i1 = i0 + 1;
+    float p = 1e-20f;
+    for (int i = i0; i < i1 && i < FN / 2; i++) if (s_pw[i] > p) p = s_pw[i];
+    return 10 * log10f(p);
+}
+
+static void wf_row(void)
+{
+    size_t n;
+    s_wf = an_tools_scratch(&n);
+    if (n < 2 * WF_C * WF_R) return;
+    memmove(s_wf + WF_C, s_wf, WF_C * (WF_R - 1));
+    for (int c = 0; c < WF_C; c++) {
+        const float v = col_db((float)c * 320 / WF_C, (float)(c + 1) * 320 / WF_C) + 200;
+        s_wf[c] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
+    if (s_wfn < WF_R) s_wfn++;
 }
 
 static void poll_fft(void)
@@ -487,52 +590,65 @@ static void poll_fft(void)
     s_thd = p1 > 0 ? sqrtf(ph / p1) * 100 : 0;
     s_floor = p1 > 0 && tot > p1 ? 10 * log10f(p1 / (tot - p1)) : 0;
     s_fhave = true;
+    const uint32_t now = millis();
+    if (!s_wfn || now - s_wft >= 500) { s_wft = now; wf_row(); }
     ui_redraw();
 }
 
 static void draw_fft(void)
 {
     char a[24], b[24], l[64];
-    tl_head("Spectrum", IC_FFT, C_PINK, s_clip ? "CLIP" : "");
-    const int top = 30, h = 124;
-    for (int i = 0; i <= 6; i++) gfx_rect(0, top + i * h / 6, GFX_W, 1, C_PANEL);     /* 20 dB */
+    tl_head("Spectrum", IC_FFT, C_PINK, s_clip ? "CLIP" : s_fman ? "MAN" : "");
+    const int top = 30, h = 88, wy = 120;
+    int dtop, dbot;
+    fft_scale(&dtop, &dbot);
+    const float span = (float)(dtop - dbot);
+    const int step = span > 60 ? 20 : 10;
+    for (int d = dtop; d >= dbot; d -= step) gfx_rect(0, top + (int)((float)(dtop - d) / span * (float)h), GFX_W, 1, C_PANEL);
     if (s_fhave) {
-        float ref = 20 * log10f(s_peak_v + 1e-9f);
-        ref = ceilf(ref / 10) * 10;
-        const int nb = (int)((float)(FN / 2) / 1.28f);
         static uint8_t ys[320];
         for (int px = 0; px < 320; px++) {
-            float f0, f1;
-            if (s_flog) {
-                const float lmin = 3.0f, r = logf((float)nb / lmin);
-                f0 = lmin * expf(r * (float)px / 320); f1 = lmin * expf(r * (float)(px + 1) / 320);
-            } else { f0 = (float)nb * (float)px / 320; f1 = (float)nb * (float)(px + 1) / 320; }
-            int i0 = (int)f0, i1 = (int)f1;
-            if (i1 <= i0) i1 = i0 + 1;
-            float p = 1e-20f;
-            for (int i = i0; i < i1 && i < FN / 2; i++) if (s_pw[i] > p) p = s_pw[i];
-            float db = 10 * log10f(p) - ref;                 /* 0 .. -120 */
-            int y = top + (int)(-db / 120 * (float)h);
+            const float db = col_db((float)px, (float)(px + 1));
+            int y = top + (int)(((float)dtop - db) / span * (float)h);
             ys[px] = (uint8_t)(y < top ? top : y > top + h ? top + h : y);
         }
         gfx_bars(0, ys, 320, top + h, C_VIOLET, C_PINK);
-        snprintf(l, sizeof l, "%.0fdBV", (double)ref);
+        snprintf(l, sizeof l, "%ddBV", dtop);
         gfx_text(2, top + 1, l, &font_8x16, C_DIM);
         hz(b, sizeof b, k_span[s_span]);
         gfx_textr(318, top + 1, b, &font_8x16, C_DIM);
-        hz_exact(a, sizeof a, s_peak_f);
-        volts(b, sizeof b, s_peak_v);
-        snprintf(l, sizeof l, "%s  %s", a, b);
-        gfx_text(2, 157, l, &font_8x16, C_YELLOW);
-        snprintf(l, sizeof l, "THD %.3g%%  SINAD %.1fdB", (double)s_thd, (double)s_floor);
-        gfx_text(2, 172, l, &font_8x16, C_GREY);
+        /* fixed columns, right-aligned, constant digits */
+        gfx_text(2, 154, "peak", &font_8x16, C_GREY);
+        fmt_si(a, sizeof a, s_peak_f, "Hz", 5);
+        gfx_textr(150, 154, a, &font_8x16, C_YELLOW);
+        fmt_si(b, sizeof b, s_peak_v, "V", 4);
+        gfx_textr(240, 154, b, &font_8x16, C_YELLOW);
+        gfx_text(2, 171, "THD", &font_8x16, C_GREY);
+        const float t = s_thd;
+        snprintf(l, sizeof l, t < 1 ? "%.3f%%" : t < 10 ? "%.2f%%" : t < 100 ? "%.1f%%" : "%.0f%%", (double)t);
+        gfx_textr(110, 171, l, &font_8x16, C_GREY);
+        gfx_text(128, 171, "SINAD", &font_8x16, C_GREY);
+        snprintf(l, sizeof l, "%.1fdB", (double)s_floor);
+        gfx_textr(240, 171, l, &font_8x16, C_GREY);
     }
-    draw_bar(f_fft, 6, 0);
+    /* waterfall, coloured by the scale above */
+    if (s_wfn) {
+        static const uint8_t ramp[16] = { C_BLACK, C_PANEL, C_BLUE, C_VIOLET, C_PINK, C_RED, C_ORANGE, C_YELLOW, C_WHITE,
+                                          C_WHITE, C_WHITE, C_WHITE, C_WHITE, C_WHITE, C_WHITE, C_WHITE };
+        uint8_t *const idx = s_wf + WF_C * WF_R;    /* scratch too: RAM is short */
+        for (int i = 0; i < WF_C * WF_R; i++) {
+            if (i / WF_C >= s_wfn) { idx[i] = 0; continue; }
+            const float v = ((float)s_wf[i] - 200 - (float)dbot) / span * 9;
+            idx[i] = (uint8_t)(v < 0 ? 0 : v > 8 ? 8 : v);
+        }
+        gfx_cells(0, wy, 320 / WF_C, 2, WF_C, WF_R, idx, ramp);
+    } else gfx_rect(0, wy, GFX_W, 2 * WF_R, C_BLACK);
+    draw_bar(f_fft, N_FFT, 0);
 }
 
 static void key_fft(const key_event_t *ev)
 {
-    if (tl_keys(ev, f_fft, 6)) return;
+    if (tl_keys(ev, f_fft, N_FFT)) return;
     if (ev->keys == KEY_XDQ) edit_freq();
     else if (ev->keys == KEY_FUNC) c_on(1);
 }
@@ -776,7 +892,7 @@ static void speed_popup(void)
 
 static const field_t *tool_fields(int *n)
 {
-    static const struct { const field_t *f; int n; } t[TOOL_COUNT] = { { f_gen, 5 }, { f_scope, N_SCOPE }, { f_fft, 6 }, { f_sweep, 6 }, { f_lat, 5 } };
+    static const struct { const field_t *f; int n; } t[TOOL_COUNT] = { { f_gen, 5 }, { f_scope, N_SCOPE }, { f_fft, N_FFT }, { f_sweep, 6 }, { f_lat, 5 } };
     if (s_tool >= TOOL_DTMF) { *n = 0; return 0; }
     *n = t[s_tool].n;
     return t[s_tool].f;
@@ -813,9 +929,11 @@ void tool_enter(int t)
     s_tool = t;
     s_gen_on = s_swrun = s_lrun = s_run = s_have = s_fhave = s_lhave = s_hold = s_clip = s_single = false;
     s_vdiv = 0;
+    acc_reset();
     s_restart = true;
     s_gain = 0;
     s_pcnt = 0;
+    s_wfn = 0;
     an_gen_stop();
     an_tools_input(s_input, s_gain);
     ui_show(k_scr[t]);
@@ -839,7 +957,7 @@ void tools_gen(bool on, float f, float level)
     s_gen_on = on;
     gen_apply();
 }
-void tools_input(int in) { if (in >= 0 && in < 3) { s_input = in; an_tools_input(in, s_gain); s_restart = true; } }
+void tools_input(int in) { if (in >= 0 && in < AN_IN_COUNT) { s_input = in; an_tools_input(in, s_gain); s_restart = true; } }
 float tools_lsb(void) { return tl_lsb(); }
 float tools_fs(void) { return s_fs; }
 float tools_gen_freq(void) { return s_real; }

@@ -117,6 +117,7 @@ The amplifier state is chosen automatically. Each state has its own zero (Cal: b
   sensor type they were taken with and are saved.
 - Use 100 Hz or 1 kHz: higher frequencies read the leads' capacitance too. Your fingers warm the
   sensor, so let it settle.
+- Tried on the meter with a PT100 sensor and a generic 50k NTC.
 
 | | |
 |---|---|

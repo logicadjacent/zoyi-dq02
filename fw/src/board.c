@@ -114,11 +114,20 @@ void board_init(void)
     __enable_irq();
 }
 
+static volatile bool s_note;                 /* the period is not the stock one */
+static void buz_period_default(void)
+{
+    if (!s_note) return;
+    s_note = false;
+    tmr_period_value_set(TMR2, PWM_PERIOD);
+}
+
 void board_tick_1ms(void)
 {
     s_ms++;
     if (s_beep_until && (int32_t)(s_ms - s_beep_until) >= 0) {
         tmr_channel_value_set(TMR2, TMR_SELECT_CHANNEL_2, 0);
+        buz_period_default();
         s_tone = false;
         s_beep_until = 0;
     }
@@ -178,6 +187,7 @@ void buzzer_set_volume(uint32_t percent)
 void buzzer_beep(uint32_t ms)
 {
     if (!s_beep_level) return;
+    buz_period_default();
     tmr_channel_value_set(TMR2, TMR_SELECT_CHANNEL_2, s_beep_level);
     s_beep_until = s_ms + ms;
     if (!s_beep_until) s_beep_until = 1;
@@ -186,6 +196,7 @@ void buzzer_beep(uint32_t ms)
 /* Alarm (timer): like a key beep, but still quietly audible with the key beep volume at 0 */
 void buzzer_alarm(uint32_t ms)
 {
+    buz_period_default();
     tmr_channel_value_set(TMR2, TMR_SELECT_CHANNEL_2, s_beep_level ? s_beep_level : 20 * 12);
     s_beep_until = s_ms + ms;
     if (!s_beep_until) s_beep_until = 1;
@@ -196,6 +207,7 @@ void buzzer_tone(bool on)
 {
     if (on) {
         const uint32_t lvl = s_beep_level ? s_beep_level : 20 * 12;     /* muted: still a quiet tone */
+        buz_period_default();
         tmr_channel_value_set(TMR2, TMR_SELECT_CHANNEL_2, lvl);
         s_beep_until = s_ms + 300;
         if (!s_beep_until) s_beep_until = 1;
@@ -211,6 +223,20 @@ void buzzer_tone(bool on)
  * outputs step together once started in the same instant (analog.c). */
 static uint32_t s_spk_tab[1024];
 static bool s_spk_on;
+
+/* The PWM counter runs at 192 MHz / 24 = 8 MHz; the stock period gives about 2.16 kHz. The duty
+ * keeps the key beep's share of the period, so the volume setting still holds. */
+void buzzer_note(uint32_t ms, uint32_t hz)
+{
+    if (hz < 200) hz = 200;
+    if (hz > 8000) hz = 8000;
+    const uint32_t per = 8000000u / hz, lvl = s_beep_level ? s_beep_level : 20 * 12;
+    s_note = true;
+    tmr_period_value_set(TMR2, per - 1);
+    tmr_channel_value_set(TMR2, TMR_SELECT_CHANNEL_2, lvl * per / (PWM_PERIOD + 1));
+    s_beep_until = s_ms + ms;
+    if (!s_beep_until) s_beep_until = 1;
+}
 
 bool buzzer_pattern_prepare(const int8_t *pat, uint32_t n, uint32_t div)
 {

@@ -35,6 +35,25 @@ func TestParserFrame(t *testing.T) {
 	}
 }
 
+// The waterfall: 16 colours, then one hex digit per cell.
+func TestParserCells(t *testing.T) {
+	var p Parser
+	var got *Frame
+	ramp := "00090102030405060708080808080808 " // 16 colours
+	for _, l := range []string{"@B", "@W 0 120 2 2 3 2 " + ramp + "0128F0", "@W 0 0 2 2 3 2 " + ramp + "012", "@E"} {
+		if f, _ := p.Line(l); f != nil {
+			got = f
+		}
+	}
+	if got == nil || len(got.Ops) != 1 {
+		t.Fatalf("frame: %+v", got)
+	}
+	o := got.Ops[0]
+	if o.Kind != OpCells || o.A != [6]int{0, 120, 2, 2, 3, 2} || o.Ramp[1] != 9 || o.Ramp[15] != 8 || string(o.Ys) != "\x00\x01\x02\x08\x0f\x00" {
+		t.Errorf("cells: %+v", o)
+	}
+}
+
 // A line lost at the start (joining mid-frame) must not produce a partial frame.
 func TestParserJoinMidFrame(t *testing.T) {
 	var p Parser

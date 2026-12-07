@@ -1,6 +1,6 @@
 # zoyi-dq02-gui and zoyi-dq02-cli
 
-PC programs for a ZT-DQ02 with the open firmware (v1.2.0; most of it also works with v1.1 and the window with v1.0) over USB, for Linux and Windows:
+PC programs for a ZT-DQ02 with the open firmware (v1.3.0; most of it also works with v1.1 and the window with v1.0) over USB, for Linux and Windows:
 
 - **zoyi-dq02-gui**: a window that mirrors the meter's screen and works its keys, with a record window. Same base as scope-adjacent: Go, GLFW, OpenGL 2.1 / GLSL 1.20, one vertex batch, no drawing while nothing changes.
 - **zoyi-dq02-cli**: the command line: readings, settings, keys, screenshots, decoder text, any serial command; a **daemon** that holds the port and serves the others; an **MCP server** for language models; an **MQTT** bridge with Home Assistant discovery.

@@ -9,6 +9,7 @@
 #define ANALOG_H
 
 #include <stdint.h>
+#include <stddef.h>
 #include <stdbool.h>
 
 #define AN_RANGES      4
@@ -41,7 +42,7 @@ extern volatile uint32_t an_frames, an_dropped; /* frames captured / periods los
 /* Tools: generator on DAC1, one-shot captures from ADC1. The LCR / battery engines take the
  * hardware back with an_set_stimulus() / an_battery_start(). */
 #define AN_CAP_MAX 4096
-enum { AN_IN_KELVIN, AN_IN_BATT35, AN_IN_BATT385 };
+enum { AN_IN_KELVIN, AN_IN_BATT, AN_IN_COUNT };   /* BATT: the battery input at x35 */
 /* wave: 0 sine 1 square 2 triangle 3 saw 4 noise; duty 0..1 (square, triangle); returns the real frequency */
 float an_gen_start(float freq_hz, float level_v, int wave, float duty);
 /* +-1 sequence, looped; spk: the same sequence on the speaker, from the same clock */
@@ -62,6 +63,9 @@ void an_logic_gain(uint8_t gain1, uint8_t step2);
 void an_logic_stop(void);
 uint32_t an_cap_left(void);
 const uint16_t *an_cap_data(void);
+/* The LCR engine's frame buffers (16 KB), idle while a tool owns the hardware: scratch for the
+ * tools (the spectrum's waterfall). Gone once the LCR side runs again. */
+void *an_tools_scratch(size_t *n);
 
 float an_meter_battery(void);                   /* volts, 0 until the first reading; call ~10x/s */
 

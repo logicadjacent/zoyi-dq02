@@ -347,7 +347,7 @@ class Meter:
         self.query("GEN OFF")
 
     def tool_input(self, n: int) -> None:
-        """0 Kelvin clips, 1 battery input x35, 2 battery input x385."""
+        """0 Kelvin clips, 1 battery input (x35)."""
         self.send(f"TOOL:INP {int(n)}")
 
     def tool_status(self) -> str:

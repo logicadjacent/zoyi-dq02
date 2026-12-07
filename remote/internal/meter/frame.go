@@ -29,6 +29,7 @@ const (
 	OpClip  OpKind = 'X' // x y w h, w = 0: whole screen
 	OpBits  OpKind = 'K' // x y w h scale colour, then the bits as hex (QR codes)
 	OpImage OpKind = 'M' // x y id: a built-in picture (assets img_*.png)
+	OpCells OpKind = 'W' // x y cw ch cols rows, then 16 colours (2 hex digits each) and one hex digit per cell (waterfall)
 )
 
 // Op is one drawing call of the meter. A holds the integer arguments in protocol order.
@@ -36,7 +37,8 @@ type Op struct {
 	Kind OpKind
 	A    [6]int
 	Text string
-	Ys   []byte // trace/bars: y per column, 255 = gap; bits: the bitmap, MSB first
+	Ys   []byte   // trace/bars: y per column, 255 = gap; bits: the bitmap, MSB first; cells: index per cell
+	Ramp [16]byte // cells: the palette index of each cell value
 }
 
 // Gap reports whether column i of a trace is a gap.
@@ -55,7 +57,7 @@ type Parser struct {
 }
 
 var argc = map[OpKind]int{OpClear: 1, OpRect: 5, OpFrame: 5, OpText: 4, OpIcon: 4, OpLine: 5, OpDisc: 4, OpTrace: 3, OpBars: 4,
-	OpClip: 4, OpBits: 6, OpImage: 3}
+	OpClip: 4, OpBits: 6, OpImage: 3, OpCells: 6}
 
 // Line handles one line without its terminator. It returns a frame when one is complete and
 // whether the line belonged to the screen protocol.
@@ -107,6 +109,26 @@ func (p *Parser) Line(s string) (*Frame, bool) {
 	switch kind {
 	case OpText:
 		op.Text = rest
+	case OpCells:
+		ramp, cells, ok := strings.Cut(rest, " ")
+		if !ok || len(ramp) != 32 || op.A[4] < 0 || op.A[5] < 0 || len(cells) != op.A[4]*op.A[5] {
+			return nil, true
+		}
+		for i := range op.Ramp {
+			v, err := strconv.ParseUint(ramp[2*i:2*i+2], 16, 8)
+			if err != nil {
+				return nil, true
+			}
+			op.Ramp[i] = byte(v)
+		}
+		op.Ys = make([]byte, len(cells))
+		for i := range op.Ys {
+			v, err := strconv.ParseUint(cells[i:i+1], 16, 8)
+			if err != nil {
+				return nil, true
+			}
+			op.Ys[i] = byte(v)
+		}
 	case OpTrace, OpBars, OpBits:
 		if len(rest)%2 != 0 {
 			return nil, true

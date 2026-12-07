@@ -23,9 +23,9 @@ Every key does something on a short press and something else when held for 1 s.
 | X/D/Q | secondary value, remembered per mode until power-off; ham radio: next decoder | list |
 | FREQ, LEVEL | next value (also in the tools) | list |
 | SPEED | QUICK ⇄ SLOW (from FAST/MED: QUICK) | speed list |
-| SETUP | model: AUTO / SER / PAR; thermistor: next sensor type | settings |
+| SETUP | model: AUTO / SER / PAR; thermistor: next sensor type; tools: back to the meter | settings (from a tool too; leaving them returns to it) |
 | REL | relative on/off | Relative, Tolerance, Timer, Help (tools: Timer, Help) |
-| HOLD | freeze the reading | QR code, Record, Continuity, Colour codes, Battery ESR |
+| HOLD | freeze the reading | QR code, Record, Continuity, Colour codes, Battery ESR; logic analyzer: Hold, Probe 1, Probe 2 |
 | arrows | stock layout: LEFT/RIGHT choose a cell, UP/DOWN change it (Settings > Arrow keys swaps this) | |
 | POWER | off (saves the settings) | |
 

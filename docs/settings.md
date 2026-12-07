@@ -22,6 +22,9 @@ The settings are saved when you leave the menu and when you switch off with POWE
 | Startup speed | Speed at power-on. QUICK shows every 100 ms block. FAST, MED and SLOW average longer, for steadier digits. |
 | History graph | The dim graph of recent readings behind the value, with the lowest and highest value it shows. |
 | Graph min. span | The graph never zooms in further than this fraction of the value, so noise does not look like a trend. |
+| Scope min. scale | The oscilloscope's automatic scale never zooms in further than this, so noise alone does not fill the screen. 1 to 100 mV/div or the noise floor; default 100 mV/div. |
+| Spectrum min. top | The spectrum's automatic top of scale (also DTMF and the ham modes) never goes below this level, so noise alone is not blown up. −70 to −10 dBV or the noise floor; default −10 dBV. |
+| Spectrum bottom | The bottom of the spectrum's automatic scale: what lies below it (the input's own noise, about −70 dBV) is not shown. −120 to −60 dBV, or "120 dB" (always 120 dB below the top); default −80 dBV. |
 | Invalid reading | What an unstable or out-of-limits reading shows: the last good value in grey, OL, or everything as measured. |
 | Limits | A page: the smallest and largest value each quantity may show. Outside them a reading counts as invalid. |
 | Calibration | A page: corrections on/off, short, open and load calibration, the battery input's calibration, and erasing it all. See [calibration.md](calibration.md). |

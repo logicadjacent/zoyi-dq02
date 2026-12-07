@@ -12,6 +12,8 @@ bool tl_keys(const key_event_t *ev, const field_t *f, int n);
 void tl_g_in(char *b, size_t n);
 void tl_c_in(int d);
 bool tl_auto_gain(uint16_t mn, uint16_t mx);    /* true: the gain changed, drop this capture */
+bool tl_auto_gain2(uint16_t mn, uint16_t mx, bool may_rise);   /* may_rise false: only down (clipping) */
+bool tl_gain_low(uint16_t mn, uint16_t mx);     /* the signal would fit the next higher gain */
 float tl_lsb(void);                             /* volts per ADC count on the current input */
 void tl_hz(char *b, size_t n, float f);
 void *tl_work(size_t *n);                       /* 20 KB shared by the tools */

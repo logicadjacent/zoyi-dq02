@@ -6,6 +6,7 @@
 #include "analog.h"
 #include "range.h"
 #include "hal.h"
+#include "fmt.h"
 #include "gen/icons.h"
 #include <math.h>
 #include <stdio.h>
@@ -21,8 +22,9 @@ typedef struct {
 } lwork_t;
 static lwork_t *w;
 static bool s_on, s_test;
-static int s_rate = 4, s_span = 5, s_g1, s_s2i;
-static uint32_t s_freeze, s_tgain, s_tnoise, s_nnoise;
+static int s_rate = 3, s_span = 12, s_g1, s_s2i;     /* 500 kS/s (1 MS/s slows the remote apps), 1 s */
+static uint32_t s_freeze, s_tgain, s_tnoise, s_nnoise, s_tprobe;
+static uint8_t s_probe, s_pturn;            /* logic probe: bit per channel; whose turn when both sound */
 static float s_fs;
 static const float k_rate[] = { 50e3f, 100e3f, 200e3f, 500e3f, 1e6f, 1.714e6f };
 #define N_RATE 6
@@ -33,8 +35,9 @@ static const uint32_t k_bauds[] = { 0, 1200, 2400, 4800, 9600, 19200, 38400, 576
 static const uint32_t k_can[] = { 50000, 100000, 125000, 250000, 500000 };   /* 1 Mbit/s: under 2 samples a bit */
 static uint8_t s_steps[14];                  /* current-input steps, least sensitive first */
 
-/* The interrupt keeps itself under about 60 % of the time a block lasts: when a block took
- * longer, the edge budget halves; while there is room it grows back. */
+/* The interrupt keeps itself under about 85 % of the time a block lasts: when a block took
+ * longer, the edge budget halves; below 50 % it grows back. At 60 % a dense UART burst at
+ * 115200 (a run of 'U', a paste) halved it and switched the channel off for 100 ms (rc4). */
 #ifndef HOST_TEST
 #include "board.h"
 #define CYCLES() (DWT->CYCCNT)
@@ -46,15 +49,15 @@ static uint32_t s_isr_max;
 uint32_t g_la_dbg;
 static void irq_cb(const uint16_t *c1, const uint16_t *c2, int n)
 {
-    if (g_la_dbg & 1) return;
+    if ((g_la_dbg & 1) || tl_hold) return;     /* HOLD: no edges, no decoding */
     const uint32_t c0 = CYCLES();
     la_block(&w->la, c1, c2, n);
     const uint32_t used = CYCLES() - c0, avail = (uint32_t)((float)n / s_fs * 192e6f);
     if (used > s_isr_max) s_isr_max = used;
     la_t *a = &w->la;
     if (!a->budget) a->budget = n / 4;
-    if (used > avail * 6 / 10 && a->budget > 16) a->budget /= 2;
-    else if (used < avail * 3 / 10 && a->budget < n / 4) a->budget += a->budget / 8 + 1;
+    if (used > avail * 85 / 100 && a->budget > 16) a->budget /= 2;
+    else if (used < avail / 2 && a->budget < n / 4) a->budget += a->budget / 8 + 1;
 }
 
 static void la_restart(void)
@@ -81,10 +84,15 @@ void logic_enter(void)
     s_g1 = 0; s_s2i = 0;
     w->la.baud = 0; w->la.bits = 8; w->la.stop = 1; w->la.uart_ch = 1; w->la.can_rate = 500000;
     w->la.off = 2;                          /* CH2 (the current input) only when asked for */
+    /* Both inputs come out inverted: the current input is a virtual-ground amplifier, and the
+     * voltage channel matches it (the LCR side divides V by I without a sign change). A TTL
+     * adapter and the TEST signal confirm it on CH1. INV is then the line's own logic only. */
+    w->la.hwinv = 3;
     dec_text_clear();
     s_on = true;
     s_test = false;
     s_freeze = 0;
+    s_probe = 0;
     la_restart();
 }
 
@@ -107,20 +115,72 @@ static void auto_gain(void)
     static uint32_t e0[2], n0[2];
     bool clean[2];
     for (int c = 0; c < 2; c++) { clean[c] = a->tim[c].edges != e0[c] && a->noisy[c] == n0[c]; e0[c] = a->tim[c].edges; n0[c] = a->noisy[c]; }
-    if ((mx1 >= 4000 || mn1 <= 95) && s_g1 > 0) { s_g1--; ch = true; a->armed[0] = false; }
-    else if (clean[0] && mx1 - mn1 > 100 && mx1 - mn1 < 500 && s_g1 < 7) { s_g1++; ch = true; a->armed[0] = false; }
+    if ((mx1 >= 4000 || mn1 <= 95) && s_g1 > 0) { s_g1--; ch = true; a->armed[0] = false; a->sw[0] = 0; }
+    else if (clean[0] && mx1 - mn1 > 100 && mx1 - mn1 < 500 && s_g1 < 7) { s_g1++; ch = true; a->armed[0] = false; a->sw[0] = 0; }
     if (a->off & 2) { if (s_s2i) { s_s2i = 0; ch = true; } }
-    else if ((mx2 >= 4000 || mn2 <= 95) && s_s2i > 0) { s_s2i--; ch = true; a->armed[1] = false; }
-    else if (clean[1] && mx2 - mn2 > 100 && mx2 - mn2 < 500 && s_s2i < 13) { s_s2i++; ch = true; a->armed[1] = false; }
+    else if ((mx2 >= 4000 || mn2 <= 95) && s_s2i > 0) { s_s2i--; ch = true; a->armed[1] = false; a->sw[1] = 0; }
+    else if (clean[1] && mx2 - mn2 > 100 && mx2 - mn2 < 500 && s_s2i < 13) { s_s2i++; ch = true; a->armed[1] = false; a->sw[1] = 0; }
     if (ch) an_logic_gain((uint8_t)s_g1, s_steps[s_s2i]);
+}
+
+/* Logic probe, as the old pen probes did it: every 50 ms, a channel that changed beeps high
+ * when its first change went to 1, low when it went to 0; one that keeps changing (4 edges or
+ * more in the window, 40 Hz and up) holds a middle tone. With both channels on and both
+ * active, they take turns. */
+static void ch2_on(void) { w->la.off &= (uint8_t)~2; }
+
+#define PROBE_MS 50
+#define PROBE_HI 3200
+#define PROBE_MID 2160
+#define PROBE_LO 1100
+static void probe(void)
+{
+    la_t *a = &w->la;
+    uint16_t n[2];
+    uint8_t first[2];
+    for (int c = 0; c < 2; c++) { n[c] = a->pr_n[c]; first[c] = a->pr_first[c]; a->pr_n[c] = 0; }
+    if (!s_probe) return;
+    int c = -1;
+    for (int k = 0; k < 2; k++) {
+        const int cc = (s_pturn + k) & 1;
+        if (s_probe >> cc & 1 && n[cc]) { c = cc; break; }
+    }
+    if (c < 0) return;
+    s_pturn = (uint8_t)(c ^ 1);
+    if (n[c] >= 4) buzzer_note(PROBE_MS + 30, PROBE_MID);
+    else buzzer_note(35, first[c] ? PROBE_HI : PROBE_LO);
+}
+
+static void probe_done(int i)
+{
+    if (i == 0) { tl_hold = !tl_hold; return; }
+    const int c = i - 1;
+    s_probe ^= (uint8_t)(1 << c);
+    if (c == 1 && (s_probe & 2)) ch2_on();
+}
+
+static void probe_popup(void)
+{
+    static char n1[24], n2[24];
+    snprintf(n1, sizeof n1, "Probe 1: %s", s_probe & 1 ? "ON" : "off");
+    snprintf(n2, sizeof n2, "Probe 2: %s", s_probe & 2 ? "ON" : "off");
+    static pop_item_t it[3];                /* the popup keeps the pointer */
+    it[0] = (pop_item_t){ tl_hold ? "Hold off" : "Hold", IC_HOLD, C_ORANGE };
+    it[1] = (pop_item_t){ n1, IC_BEEP, C_GREEN };
+    it[2] = (pop_item_t){ n2, IC_BEEP, C_YELLOW };
+    ui_popup("Hold / Probe", it, 3, 0, probe_done);
 }
 
 static void poll_logic(void)
 {
     if (!s_on) return;
+    static bool held;
     if (tl_restart) { la_restart(); return; }
+    if (tl_hold) { held = true; return; }   /* the interrupt stops too */
+    if (held) { held = false; la_restart(); return; }    /* decoders start clean after the gap */
     const uint32_t now = millis();
     if (now - s_tgain >= 100 && !(g_la_dbg & 16)) { s_tgain = now; auto_gain(); }
+    if (now - s_tprobe >= PROBE_MS) { s_tprobe = now; probe(); }
     if (w->la.noisy[0] + w->la.noisy[1] != s_nnoise) { s_nnoise = w->la.noisy[0] + w->la.noisy[1]; s_tnoise = now; }
 }
 
@@ -143,7 +203,6 @@ static void test_out(void)
 }
 
 /* ---- fields ---- */
-static void ch2_on(void) { w->la.off &= (uint8_t)~2; }
 static void g_proto(char *b, size_t n) { snprintf(b, n, "%s", la_proto_name[w->la.proto]); }
 static void c_proto(int d)
 {
@@ -244,9 +303,13 @@ static void draw_channel(int ch, int y0, uint32_t t0, float per_px, uint8_t c)
         if ((int32_t)(((e >> 2) - (t0 & 0x3FFFFFFFu)) << 2) <= 0) break;
         k++;
     }
+    /* once the history has wrapped, nothing is known before its oldest edge */
+    const bool wrapped = head > LA_RING;
+    const uint32_t oldest = wrapped ? a->ring[head % LA_RING] >> 2 : 0;
     int cnt = 0;
     for (int x = 0; x < 320; x++) {
         const uint32_t tx = (t0 + (uint32_t)((float)(x + 1) * per_px)) & 0x3FFFFFFFu;
+        if (wrapped && (int32_t)((oldest - tx) << 2) > 0) { ys[x] = GFX_GAP; continue; }
         int edges = 0;
         while (k > 0) {
             const uint32_t e = a->ring[(head - k) % LA_RING];
@@ -278,10 +341,11 @@ static void draw_logic(void)
     for (int i = 0; i <= 10; i++) gfx_vline(i * 32 > 319 ? 319 : i * 32, 30, 110, C_PANEL);
     if (a->armed[0] && !(g_la_dbg & 8)) draw_channel(0, T1, t0, per_px, C_GREEN);
     if (a->armed[1] && !(g_la_dbg & 8)) draw_channel(1, T2, t0, per_px, C_YELLOW);
-    gfx_rect(0, T1, 10, TH + 1, C_PANEL);
-    gfx_rect(0, T2, 10, TH + 1, C_PANEL);
-    gfx_text(1, T1, "1", &font_8x16, a->armed[0] ? C_GREEN : C_DIM);
-    gfx_text(1, T2, "2", &font_8x16, a->armed[1] ? C_YELLOW : C_DIM);
+    /* a channel with the logic probe on: its number on a lit box */
+    gfx_rect(0, T1, 10, TH + 1, s_probe & 1 ? C_GREEN : C_PANEL);
+    gfx_rect(0, T2, 10, TH + 1, s_probe & 2 ? C_YELLOW : C_PANEL);
+    gfx_text(1, T1, "1", &font_8x16, s_probe & 1 ? C_BLACK : a->armed[0] ? C_GREEN : C_DIM);
+    gfx_text(1, T2, "2", &font_8x16, s_probe & 2 ? C_BLACK : a->armed[1] ? C_YELLOW : C_DIM);
     /* labels of what was decoded in the window */
     int endx[2] = { -1, -1 };
     const uint32_t na = a->nann;
@@ -298,10 +362,19 @@ static void draw_logic(void)
         for (int ch = 0; ch < 2; ch++) {
             const la_timing_t *m = &a->tim[ch];
             const float f = m->period > 0 ? s_fs / m->period : 0, duty = m->period > 0 ? m->high / m->period * 100 : 0;
-            char fs[16];
-            tl_hz(fs, sizeof fs, f);
-            snprintf(t, sizeof t, "CH%d %.12s  duty %.1f%%  high %.4gus", ch + 1, m->edges ? fs : "-", (double)duty, (double)(m->high / s_fs * 1e6f));
-            gfx_text(4, 116 + ch * 20, t, &font_8x16, ch ? C_YELLOW : C_GREEN);
+            const uint8_t c = ch ? C_YELLOW : C_GREEN;
+            const int y = 116 + ch * 20;
+            /* fixed columns, right-aligned, constant digits */
+            snprintf(t, sizeof t, "CH%d", ch + 1);
+            gfx_text(2, y, t, &font_8x16, c);
+            if (m->edges) fmt_si(t, sizeof t, f, "Hz", 4); else snprintf(t, sizeof t, "-");
+            gfx_textr(110, y, t, &font_8x16, c);
+            gfx_text(118, y, "duty", &font_8x16, C_GREY);
+            snprintf(t, sizeof t, "%.1f%%", (double)duty);
+            gfx_textr(206, y, t, &font_8x16, c);
+            gfx_text(214, y, "hi", &font_8x16, C_GREY);
+            fmt_si(t, sizeof t, m->high / s_fs, "s", 4);
+            gfx_textr(318, y, t, &font_8x16, c);
         }
         snprintf(t, sizeof t, "edges %lu / %lu", (unsigned long)a->tim[0].edges, (unsigned long)a->tim[1].edges);
         gfx_text(4, 160, t, &font_8x16, C_DIM);
@@ -333,6 +406,7 @@ static void key_logic(const key_event_t *ev)
 {
     if (ev->type == KEV_SHORT && ev->keys == KEY_REL) { c_clr(0); return; }
     if (ev->type == KEV_SHORT && ev->keys == KEY_XDQ) { c_proto(1); return; }
+    if (ev->type == KEV_LONG && ev->keys == KEY_HOLD) { probe_popup(); return; }
     const field_t *f;
     const int n = fields(&f);
     tl_keys(ev, f, n);
@@ -345,10 +419,10 @@ void logic_status(char *b, size_t n)
 {
     if (!s_on) { snprintf(b, n, "off"); return; }
     const la_t *a = &w->la;
-    snprintf(b, n, "%s fs %.0f armed %d %d edges %lu %lu errors %lu baud %.0f gain %d step %d noisy %lu %lu budget %d isr %lu%%", la_proto_name[a->proto], (double)s_fs,
+    snprintf(b, n, "%s fs %.0f armed %d %d edges %lu %lu errors %lu baud %.0f gain %d step %d noisy %lu %lu budget %d isr %lu%% probe %d", la_proto_name[a->proto], (double)s_fs,
              a->armed[0], a->armed[1], (unsigned long)a->tim[0].edges, (unsigned long)a->tim[1].edges, (unsigned long)a->errors, (double)la_baud(a, 0), s_g1,
              s_steps[s_s2i], (unsigned long)a->noisy[0], (unsigned long)a->noisy[1], a->budget,
-             (unsigned long)(s_isr_max / (uint32_t)(LA_BUF / 2 / s_fs * 192e6f / 100 + 1)));
+             (unsigned long)(s_isr_max / (uint32_t)(LA_BUF / 2 / s_fs * 192e6f / 100 + 1)), s_probe);
     s_isr_max = 0;
 }
 
@@ -362,6 +436,7 @@ int logic_set(const char *what, const char *val)
     if (!strcmp(what, "TEST")) { s_test = strcmp(val, "OFF") != 0; test_out(); return 0; }
     if (!strcmp(what, "INV")) { a->inv = (uint8_t)(strtoul(val, 0, 10) & 3); la_restart(); return 0; }
     if (!strcmp(what, "CH2")) { if (!strcmp(val, "ON")) a->off &= (uint8_t)~2; else a->off |= 2; return 0; }
+    if (!strcmp(what, "PROBE")) { s_probe = (uint8_t)(strtoul(val, 0, 10) & 3); if (s_probe & 2) ch2_on(); return 0; }
     if (!strcmp(what, "CAN")) { a->can_rate = (uint32_t)strtoul(val, 0, 10); return 0; }
     return -1;
 }

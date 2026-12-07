@@ -5,12 +5,13 @@
 #include "analog.h"
 #include "dsp.h"
 #include "hal.h"
+#include "settings.h"
 #include "gen/icons.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
-#define SPEC_N 512
+#define SPEC_N HAM_SPEC_N
 typedef struct {
     union { dtmf_t dtmf; ir_t ir; ham_t ham; } d;
     float re[SPEC_N], im[SPEC_N];
@@ -20,11 +21,11 @@ typedef struct {
 static work_t *w;
 static int s_tool, s_hmode, s_sstv_mode;
 static bool s_on, s_auto = true, s_overrun, s_spec_ok;
-static float s_fs, s_dc, s_rms = -120;
+static float s_fs, s_dc, s_rms = -120, s_spec0;  /* s_spec0: dBV of spec level 0 */
 static int s_hn;
 static uint32_t s_t_spec, s_t_gain;
 static uint16_t s_mn = 4095, s_mx;
-static int s_text_seen;
+static int s_text_seen, s_quiet;          /* s_quiet: gain windows in a row that were small */
 /* IR: commands and their repeats (unknown frames are left out) */
 #define IR_HIST 24
 typedef struct { char proto[12]; uint32_t addr, cmd, t; uint16_t reps; bool cmd_ok; } ir_hist_t;
@@ -83,6 +84,7 @@ static void dec_reset(void)
         sstv_line_out = sstv_line;
     }
     s_spec_ok = false;
+    s_quiet = 0;
 }
 
 void dec_enter(int tool)
@@ -108,72 +110,16 @@ void dec_leave(void)
     gfx_photo(false);
 }
 
-/* spectrum of the last SPEC_N samples, for the picture and the automatic tuning */
+/* spectrum of the last SPEC_N samples, for the picture and the automatic tuning (decode.c) */
 static void spectrum(void)
 {
-    for (int i = 0; i < SPEC_N; i++) {
-        const int k = (s_hn + i) % SPEC_N;
-        w->re[i] = (float)w->hist[k] * (0.5f - 0.5f * cosf(6.2831853f * (float)i / SPEC_N));
-        w->im[i] = 0;
-    }
-    dsp_fft(w->re, w->im, SPEC_N);
-    float floor_db = 200;
-    for (int i = 1; i < SPEC_N / 2; i++) {
-        const float p = 10 * log10f(w->re[i] * w->re[i] + w->im[i] * w->im[i] + 1);
-        w->re[i] = p;
-        if (p < floor_db) floor_db = p;
-    }
-    for (int i = 1; i < SPEC_N / 2; i++) {
-        const float v = w->re[i] - floor_db - 6;
-        w->spec[i] = (uint8_t)(v < 0 ? 0 : v > 60 ? 60 : v);
-    }
+    const float fl = ham_spectrum(w->hist, s_hn, w->re, w->im, w->spec);
+    /* a sine of amplitude A counts peaks at A * N / 4 in the Hann-windowed FFT */
+    s_spec0 = fl + 6 + 20 * log10f(4 * tl_lsb() / ((float)SPEC_N * 1.41421356f));
     s_spec_ok = true;
 }
 
 static float bin_hz(void) { return s_fs / SPEC_N; }
-
-/* strongest peak between f0 and f1, if it stands 15 dB above the typical bin there */
-static int median(int a, int b)
-{
-    int hist[61] = { 0 }, n = 0, med = 0;
-    for (int i = a; i <= b && i < SPEC_N / 2 - 1; i++) { hist[w->spec[i]]++; n++; }
-    for (int c = 0; med < 60 && c + hist[med] <= n / 2; med++) c += hist[med];
-    return med;
-}
-
-static float peak(float f0, float f1)
-{
-    const int a = (int)(f0 / bin_hz()), b = (int)(f1 / bin_hz());
-    int k = a;
-    for (int i = a; i <= b && i < SPEC_N / 2 - 1; i++) if (w->spec[i] > w->spec[k]) k = i;
-    if (w->spec[k] < median(a, b) + 15) return 0;
-    const float l = w->spec[k - 1], c = w->spec[k], r = w->spec[k + 1];
-    const float d = (l - r) / (2 * (l - 2 * c + r) - 1e-3f);
-    return ((float)k + (d > -1 && d < 1 ? d : 0)) * bin_hz();
-}
-
-static void auto_tune(void)
-{
-    ham_t *h = &w->d.ham;
-    float f = 0;
-    switch (h->mode) {
-    case HAM_CW: f = peak(300, 1500); if (f && fabsf(f - h->tone) > 25) { h->tone = f; ham_retune(h); } break;
-    case HAM_PSK: f = peak(300, 2700); if (f && fabsf(f - h->tone) > 15) { h->tone = f; ham_retune(h); } break;
-    case HAM_HELL: f = peak(300, 2500); if (f && fabsf(f - h->tone) > 25) { h->tone = f; ham_retune(h); } break;
-    case HAM_RTTY: {
-        int best = 0, bk = 0;
-        const int sh = (int)(h->shift / 2 / bin_hz() + 0.5f);
-        for (int k = (int)(600 / bin_hz()); k < (int)(2600 / bin_hz()) && k + sh < SPEC_N / 2; k++) {
-            const int m = w->spec[k - sh] < w->spec[k + sh] ? w->spec[k - sh] : w->spec[k + sh];
-            if (m > best) { best = m; bk = k; }
-        }
-        f = (float)bk * bin_hz();
-        if (best > median((int)(400 / bin_hz()), (int)(2800 / bin_hz())) + 15 && fabsf(f - h->tone) > 20) { h->tone = f; ham_retune(h); }
-        break;
-    }
-    default: break;
-    }
-}
 
 static void poll_dec(void)
 {
@@ -220,13 +166,16 @@ static void poll_dec(void)
         s_t_gain = now;
         /* IR: only less gain on clipping; more gain on a quiet input would move the idle level */
         const bool clip = s_mx >= 4000 || s_mn <= 95;
-        if (s_mx > s_mn && (s_tool != TOOL_IR || clip) && tl_auto_gain(s_mn, s_mx)) { s_mn = 4095; s_mx = 0; return; }
+        /* audio: down at once on clipping, up only after about 3 s of small windows in a row; a
+         * quick rise in every pause (CW gaps) made the decoders' level trackers relearn in waves */
+        s_quiet = s_mx > s_mn && tl_gain_low(s_mn, s_mx) ? s_quiet + 1 : 0;
+        if (s_mx > s_mn && (s_tool != TOOL_IR || clip) && tl_auto_gain2(s_mn, s_mx, s_quiet >= 10)) { s_mn = 4095; s_mx = 0; s_quiet = 0; return; }
         s_mn = 4095; s_mx = 0;
     }
     if (s_tool != TOOL_IR && now - s_t_spec > 250) {
         s_t_spec = now;
         spectrum();
-        if (s_tool == TOOL_HAM && s_auto) auto_tune();
+        if (s_tool == TOOL_HAM && s_auto) ham_autotune(&w->d.ham, w->spec, bin_hz());
         if (s_tool != TOOL_HAM || s_hmode != HAM_SSTV) fresh = true;
     }
     if (g_dec_text.n != s_text_seen) { s_text_seen = g_dec_text.n; fresh = true; }
@@ -262,11 +211,19 @@ static void draw_spectrum(int top, int h, float fmax, const float *marks, int nm
 {
     gfx_rect(0, top, GFX_W, h, C_PANEL);
     if (!s_spec_ok) return;
+    /* absolute scale, 60 dB deep: the top follows the peak but stays at or above Settings >
+     * Spectrum min. top, so noise alone is not blown up */
+    int mx = 0;
+    for (int k = 1; k < SPEC_N / 2; k++) if (w->spec[k] > mx) mx = w->spec[k];
+    const float lim = settings_fft_min[g_set.fft_min];
+    float dtop = ceilf(((float)mx + s_spec0) / 10) * 10;
+    if (dtop < lim) dtop = lim;
     static uint8_t ys[320];
     for (int x = 0; x < 320; x++) {
         const int k = (int)((float)x * fmax / 320 / bin_hz());
-        const int v = k > 0 && k < SPEC_N / 2 ? w->spec[k] : 0;
-        ys[x] = (uint8_t)(top + h - 1 - v * (h - 2) / 60);
+        const float v = (k > 0 && k < SPEC_N / 2 ? (float)w->spec[k] : 0) + s_spec0 - (dtop - 60);
+        const int y = top + h - 1 - (int)(v * (float)(h - 2) / 60);
+        ys[x] = (uint8_t)(y < top ? top : y > top + h - 1 ? top + h - 1 : y);
     }
     gfx_bars(0, ys, 320, top + h - 1, C_GRAPH, C_CYAN);
     for (int i = 0; i < nm; i++) {
@@ -287,9 +244,16 @@ static void draw_dtmf(void)
     level_text(t, sizeof t);
     tl_head("DTMF decoder", IC_DTMF, C_CYAN, t);
     const dtmf_t *d = &w->d.dtmf;
+    /* absolute levels (dBV), 60 dB deep, the top at the loudest tone but not below Settings >
+     * Spectrum min. top: in dBFS the automatic gain lifted plain noise to half height */
+    const float off = 20 * log10f(2048 * tl_lsb()), lim = settings_fft_min[g_set.fft_min];
+    float top = s_rms + off;
+    for (int i = 0; i < 8; i++) if (d->lvl[i] + off > top) top = d->lvl[i] + off;
+    top = 10 * ceilf(top / 10);
+    if (top < lim) top = lim;
     for (int i = 0; i < 8; i++) {
         const int x = 6 + i * 26 + (i >= 4 ? 8 : 0);
-        float v = (d->lvl[i] + 70) / 70;
+        float v = (d->lvl[i] + off - (top - 60)) / 60;
         v = v < 0 ? 0 : v > 1 ? 1 : v;
         const int hgt = (int)(v * 86);
         gfx_rect(x, 34, 20, 86, C_PANEL);
@@ -303,10 +267,10 @@ static void draw_dtmf(void)
     t[0] = d->cur ? d->cur : '-'; t[1] = 0;
     gfx_textc(272, 58, t, &font_16x32, d->cur ? C_WHITE : C_DIM);
     /* overall level */
-    float v = (s_rms + 60) / 60;
+    float v = (s_rms + off - (top - 60)) / 60;
     v = v < 0 ? 0 : v > 1 ? 1 : v;
     gfx_frame(230, 124, 84, 12, C_GREY);
-    gfx_rect(232, 126, (int)(v * 80), 8, s_rms > -3 ? C_RED : C_GREEN);
+    gfx_rect(232, 126, (int)(v * 80), 8, tl_clip ? C_RED : C_GREEN);
     gfx_text(230, 140, "level", &font_8x16, C_DIM);
     draw_text(6, 160, 1, 25, &font_12x24, C_YELLOW);
     tl_bar(f_dtmf, 2);

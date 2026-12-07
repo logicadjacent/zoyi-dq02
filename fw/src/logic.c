@@ -14,12 +14,13 @@ void la_init(la_t *a, uint32_t *ring, int ring_n)
     a->proto = keep.proto; a->fs = keep.fs > 0 ? keep.fs : 1e6f; a->baud = keep.baud; a->bits = keep.bits ? keep.bits : 8;
     a->parity = keep.parity; a->stop = keep.stop ? keep.stop : 1; a->uart_ch = keep.uart_ch ? keep.uart_ch : 1;
     a->swap = keep.swap; a->spi_fall = keep.spi_fall; a->can_rate = keep.can_rate ? keep.can_rate : 500000; a->inv = keep.inv;
-    for (int ch = 0; ch < 2; ch++) { a->hi[ch] = keep.hi[ch]; a->lo[ch] = keep.lo[ch]; a->armed[ch] = keep.armed[ch]; }   /* same gains */
+    a->hwinv = keep.hwinv; a->off = keep.off;
+    for (int ch = 0; ch < 2; ch++) { a->hi[ch] = keep.hi[ch]; a->lo[ch] = keep.lo[ch]; a->armed[ch] = keep.armed[ch]; a->sw[ch] = keep.sw[ch]; }   /* same gains */
     a->ring = ring;
     a->ring_n = ring_n;
     a->mn[0] = a->mn[1] = 4095;
     a->lv[0] = a->lv[1] = 1;
-    a->aw_min[0] = a->aw_min[1] = 0xFFFFFFFF;
+    for (int ch = 0; ch < 2; ch++) a->aw_hi[ch] = a->aw_lo[ch] = a->aw_per[ch] = 0xFFFFFFFF;
 }
 
 static void ann(la_t *a, int ch, uint32_t t, const char *s)
@@ -31,12 +32,18 @@ static void ann(la_t *a, int ch, uint32_t t, const char *s)
     a->nann++;
 }
 
-static void text_byte(uint8_t c)
+/* CR, LF and CR+LF (or LF+CR) each end one line */
+static void text_byte(la_t *a, int ch, uint8_t c)
 {
     char h[8];
-    if (c == '\n') dec_text_put('\n');
-    else if (c == '\r') { }
-    else if (c >= 32 && c < 127) dec_text_put((char)c);
+    if (c == '\r' || c == '\n') {
+        if (a->eol[ch] && a->eol[ch] != c) { a->eol[ch] = 0; return; }     /* the second half of a pair */
+        a->eol[ch] = c;
+        dec_text_put('\n');
+        return;
+    }
+    a->eol[ch] = 0;
+    if (c >= 32 && c < 127) dec_text_put((char)c);
     else { snprintf(h, sizeof h, "<%02X>", c); dec_text_str(h); }
 }
 
@@ -47,9 +54,9 @@ static const uint32_t k_bauds[] = { 300, 600, 1200, 2400, 4800, 9600, 14400, 192
 float la_baud(const la_t *a, int ch)
 {
     if (a->baud) return (float)a->baud;
-    const uint32_t w = a->auto_w[ch];
-    if (w < 2) return 0;
-    const float b = a->fs / (float)w;
+    const float w = a->auto_w[ch];
+    if (!(w >= 1.5f)) return 0;
+    const float b = a->fs / w;
     for (unsigned i = 0; i < sizeof k_bauds / sizeof *k_bauds; i++)
         if (b > k_bauds[i] * 0.9f && b < k_bauds[i] * 1.1f) return (float)k_bauds[i];
     return b;
@@ -82,7 +89,7 @@ static void uart_bit(la_t *a, int ch, int lv)
             static int lastch = -1;
             if (ch != lastch) { dec_text_str(ch ? "\n2> " : "\n1> "); lastch = ch; }
         }
-        text_byte(c);
+        text_byte(a, ch, c);
     }
     ann(a, ch, u->t0, s);
 }
@@ -95,7 +102,7 @@ static void uart_advance(la_t *a, int ch, uint32_t t, int lv)
     const int total = 1 + a->bits + (a->parity ? 1 : 0) + 1;
     while (u->busy && u->k < total && (float)(int32_t)(t - u->t0) >= u->next) {
         uart_bit(a, ch, lv);
-        u->next = (0.5f + (float)u->k) * bl;
+        u->next = (0.5f + (float)u->k) * bl - 0.5f * a->skew[ch];
     }
 }
 
@@ -196,6 +203,28 @@ static void can_advance(la_t *a, uint32_t t, int lv)
     }
 }
 
+/* The first baud estimate needs 16 edges: about three typed characters. Decode them again from
+ * the edge history once it is known, so the first keys at a terminal are not lost. The current
+ * edge (t, the newest in the ring) is left to the caller. */
+static void uart_replay(la_t *a, int ch, uint32_t t)
+{
+    typeof(a->u[0]) *u = &a->u[ch];
+    const uint32_t head = a->head - 1, n = head < (uint32_t)a->ring_n ? head : (uint32_t)a->ring_n;
+    const float bl = a->bl[ch];
+    int old = 1;
+    u->busy = false; u->resync = false;
+    for (uint32_t k = n; k > 0; k--) {
+        const uint32_t e = a->ring[(head - k) % (uint32_t)a->ring_n];
+        if ((int)(e >> 1 & 1) != ch) continue;
+        const uint32_t et = t - (((t & TMASK) - (e >> 2)) & TMASK), lv = e & 1;
+        uart_advance(a, ch, et, old);
+        if (u->resync && (float)(et - u->last) > bl * 10) u->resync = false;
+        if (!u->busy && !u->resync && !lv && old) { u->busy = true; u->t0 = et; u->k = 0; u->v = 0; u->next = 0.5f * bl - 0.5f * a->skew[ch]; }
+        u->last = et;
+        old = (int)lv;
+    }
+}
+
 /* ---- per edge ---- */
 static void edge(la_t *a, int ch, int lv, uint32_t t)
 {
@@ -204,26 +233,63 @@ static void edge(la_t *a, int ch, int lv, uint32_t t)
     a->head++;
     la_timing_t *tm = &a->tim[ch];
     tm->edges++;
-    if (a->proto == LA_TIMING || (a->proto == LA_UART && !a->baud)) {         /* only where needed: floats are dear here */
+    if (!a->pr_n[ch]) a->pr_first[ch] = (uint8_t)lv;
+    if (a->pr_n[ch] < 0xFFFF) a->pr_n[ch]++;
+    /* automatic baud rate and the skew (before rise / fall move on) */
+    if (a->proto == LA_UART) {
+        const uint32_t other = lv ? tm->fall : tm->rise, same = lv ? tm->rise : tm->fall;
+        if (other) {                        /* the pulse that just ended: low if this edge rises */
+            const uint32_t w = t - other;
+            uint32_t *m = lv ? &a->aw_lo[ch] : &a->aw_hi[ch];
+            if (w >= 1 && w < *m) *m = w;
+        }
+        if (same && !a->baud) {
+            const uint32_t iv = t - same;
+            if (iv >= 2 && iv < a->aw_per[ch]) a->aw_per[ch] = iv;
+            if (a->auto_w[ch] > 0) {        /* an interval of a whole number of bits, by the last estimate */
+                const float r = (float)iv / a->auto_w[ch];
+                const int k = (int)(r + 0.5f);
+                if (k >= 2 && k <= 6 && r - (float)k < 0.3f && r - (float)k > -0.3f) { a->aw_sum[ch] += (float)iv; a->aw_k[ch] += (uint32_t)k; }
+            }
+        }
+        if (++a->aw_cnt[ch] >= (a->auto_w[ch] > 0 ? 64u : 16u)) {
+            float rough = 1e30f;
+            if (a->aw_hi[ch] != 0xFFFFFFFF && a->aw_lo[ch] != 0xFFFFFFFF) rough = 0.5f * (float)(a->aw_hi[ch] + a->aw_lo[ch]);
+            if (a->aw_per[ch] != 0xFFFFFFFF && 0.5f * (float)a->aw_per[ch] < rough) rough = 0.5f * (float)a->aw_per[ch];
+            bool first = false;
+            if (!a->baud && rough < 1e29f) {
+                /* the mean is better than the shortest; the shortest stays the upper bound (no multiple of a bit) */
+                const float mean = a->aw_k[ch] >= 8 ? a->aw_sum[ch] / (float)a->aw_k[ch] : 0;
+                first = !(a->auto_w[ch] > 0);
+                a->auto_w[ch] = mean > 0 && mean < rough * 1.15f ? mean : rough;
+                const float b = la_baud(a, ch);
+                a->bl[ch] = b > 0 ? a->fs / b : 0;
+            }
+            /* skew: only from a window with one-bit pulses of both levels (their sum is two bits) */
+            const float bl = a->bl[ch];
+            if (bl > 0 && a->aw_hi[ch] != 0xFFFFFFFF && a->aw_lo[ch] != 0xFFFFFFFF) {
+                const float hi = (float)a->aw_hi[ch], lo = (float)a->aw_lo[ch];
+                if (hi + lo > 1.6f * bl && hi + lo < 2.4f * bl) {
+                    float d = 0.5f * (hi - lo);
+                    if (d > 0.45f * bl) d = 0.45f * bl;
+                    if (d < -0.45f * bl) d = -0.45f * bl;
+                    a->skew[ch] += (a->skew_n[ch] ? 0.5f : 1.0f) * (d - a->skew[ch]);
+                    if (a->skew_n[ch] < 255) a->skew_n[ch]++;
+                }
+            }
+            if (first && a->bl[ch] >= 1.5f && (a->uart_ch >> ch & 1)) uart_replay(a, ch, t);
+            a->aw_hi[ch] = a->aw_lo[ch] = a->aw_per[ch] = 0xFFFFFFFF;
+            a->aw_cnt[ch] = a->aw_k[ch] = 0;
+            a->aw_sum[ch] = 0;
+        }
+    }
+    if (a->proto == LA_TIMING || a->proto == LA_UART) {          /* only where needed: floats are dear here */
         if (lv) {
             if (tm->rise && t - tm->rise < (uint32_t)(a->fs * 2)) tm->period += (tm->period > 0 ? 0.2f : 1.0f) * ((float)(t - tm->rise) - tm->period);
             tm->rise = t;
         } else {
             if (tm->rise && t - tm->rise < (uint32_t)(a->fs * 2)) tm->high += (tm->high > 0 ? 0.2f : 1.0f) * ((float)(t - tm->rise) - tm->high);
             tm->fall = t;
-        }
-    }
-    /* shortest pulse lately, for the automatic baud rate */
-    if (a->proto == LA_UART && !a->baud) {
-        const uint32_t last = lv ? tm->fall : tm->rise, w = t - last;
-        if (last && w >= 2 && w < a->aw_min[ch]) a->aw_min[ch] = w;
-        if (++a->aw_cnt[ch] >= (a->auto_w[ch] ? 64u : 16u)) {
-            if (a->aw_min[ch] != 0xFFFFFFFF) {
-                a->auto_w[ch] = a->aw_min[ch];
-                const float b = la_baud(a, ch);     /* every 64 edges only */
-                a->bl[ch] = b > 0 ? a->fs / b : 0;
-            }
-            a->aw_min[ch] = 0xFFFFFFFF; a->aw_cnt[ch] = 0;
         }
     }
 
@@ -236,7 +302,7 @@ static void edge(la_t *a, int ch, int lv, uint32_t t)
             if (!a->u[ch].busy && !a->u[ch].resync && !lv && old) {
                 typeof(a->u[0]) *u = &a->u[ch];
                 const float bl = a->bl[ch];
-                if (bl >= 1.5f) { u->busy = true; u->t0 = t; u->k = 0; u->v = 0; u->next = 0.5f * bl; }
+                if (bl >= 1.5f) { u->busy = true; u->t0 = t; u->k = 0; u->v = 0; u->next = 0.5f * bl - 0.5f * a->skew[ch]; }
             }
         }
         break;
@@ -334,33 +400,42 @@ static void tick(la_t *a, uint32_t t)
     }
 }
 
+/* One channel's samples: min/max and the threshold crossings. Everything the loop needs is in
+ * locals: through the struct, every sample reloaded it after each edge() call, which cost about
+ * half of the interrupt's time at 500 kS/s and more than all of it at 1 MS/s. Edges of both
+ * channels are kept in sample order (I2C and SPI need it), so the two channels go sample by
+ * sample. */
 void la_block(la_t *a, const uint16_t *c1, const uint16_t *c2, int n)
 {
-    const uint16_t *src[2] = { c1, c2 };
-    uint16_t mn[2] = { a->mn[0], a->mn[1] }, mx[2] = { a->mx[0], a->mx[1] };
-    uint32_t t = a->t;
+    uint16_t mn0 = a->mn[0], mx0 = a->mx[0], mn1 = a->mn[1], mx1 = a->mx[1];
+    const uint32_t t0 = a->t;
     /* At most one edge per 4 samples a block: more is noise or a signal too fast for the rate,
      * and would take the interrupt longer than the block lasts. Such a channel is switched off
      * until the next thresholds (100 ms later). */
     const int bud = a->budget > 0 && a->budget < n / 4 ? a->budget : n / 4;
-    int budget[2] = { bud, bud };
-    for (int i = 0; i < n; i++, t++) {
-        for (int ch = 0; ch < 2; ch++) {
-            const uint16_t v = src[ch][i];
-            if (v < mn[ch]) mn[ch] = v;
-            if (v > mx[ch]) mx[ch] = v;
-            if (!a->armed[ch]) continue;
-            if (budget[ch] <= 0) { a->armed[ch] = false; a->noisy[ch]++; continue; }
-            const int raw = a->lv[ch] ^ (a->inv >> ch & 1);         /* the electrical level */
-            int nl = raw;
-            if (raw && v < a->lo[ch]) nl = 0;
-            else if (!raw && v > a->hi[ch]) nl = 1;
-            if (nl != raw) { budget[ch]--; edge(a, ch, nl ^ (a->inv >> ch & 1), t); }
+    int b0 = bud, b1 = bud;
+    bool on0 = a->armed[0], on1 = a->armed[1];
+    const int inv0 = (a->inv ^ a->hwinv) & 1, inv1 = (a->inv ^ a->hwinv) >> 1 & 1;
+    int raw0 = a->lv[0] ^ inv0, raw1 = a->lv[1] ^ inv1;     /* the level the ADC sees */
+    const uint16_t lo0 = a->lo[0], hi0 = a->hi[0], lo1 = a->lo[1], hi1 = a->hi[1];
+    for (int i = 0; i < n; i++) {
+        const uint16_t v0 = c1[i], v1 = c2[i];
+        if (v0 < mn0) mn0 = v0;
+        if (v0 > mx0) mx0 = v0;
+        if (v1 < mn1) mn1 = v1;
+        if (v1 > mx1) mx1 = v1;
+        if (on0 && (raw0 ? v0 < lo0 : v0 > hi0)) {
+            if (--b0 < 0) { on0 = false; a->armed[0] = false; a->noisy[0]++; }
+            else { raw0 ^= 1; edge(a, 0, raw0 ^ inv0, t0 + (uint32_t)i); }
+        }
+        if (on1 && (raw1 ? v1 < lo1 : v1 > hi1)) {
+            if (--b1 < 0) { on1 = false; a->armed[1] = false; a->noisy[1]++; }
+            else { raw1 ^= 1; edge(a, 1, raw1 ^ inv1, t0 + (uint32_t)i); }
         }
     }
-    a->mn[0] = mn[0]; a->mn[1] = mn[1]; a->mx[0] = mx[0]; a->mx[1] = mx[1];
-    a->t = t;
-    tick(a, t);
+    a->mn[0] = mn0; a->mx[0] = mx0; a->mn[1] = mn1; a->mx[1] = mx1;
+    a->t = t0 + (uint32_t)n;
+    tick(a, a->t);
 }
 
 void la_thresholds(la_t *a)
@@ -372,6 +447,13 @@ void la_thresholds(la_t *a)
         a->mn[ch] = 4095; a->mx[ch] = 0;
         if (a->off >> ch & 1) { a->armed[ch] = false; continue; }
         if (mx - mn < 60) continue;             /* quiet: keep what we had (a line between bursts) */
+        /* A line at rest shows only its noise: switching spikes of 100-150 mV on the meter, well
+         * over the quiet limit. New thresholds from such a window sat in the noise, and typing
+         * at a terminal (pauses between the keys) gave a flood of false edges (rc5). So a window
+         * that does not cross the thresholds and swings less than half of the signal they came
+         * from keeps them, and re-arms a channel that noise had switched off. */
+        if (a->sw[ch] && mx - mn < a->sw[ch] / 2 && !(mn < a->lo[ch] && mx > a->hi[ch])) { a->armed[ch] = true; continue; }
+        a->sw[ch] = (uint16_t)(mx - mn);
         const int mid = (mn + mx) / 2, h = (mx - mn) / 6;
         a->lo[ch] = (uint16_t)(mid - h);
         a->hi[ch] = (uint16_t)(mid + h);

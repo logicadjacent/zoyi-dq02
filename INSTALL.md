@@ -12,7 +12,7 @@ You need:
 ## 1. Download the firmware
 
 From [Releases](https://github.com/logicadjacent/zoyi-dq02/releases), download
-**`zt-dq02-1.2.0.bin`**. It is about 230 KB.
+**`zt-dq02-1.3.0.bin`**. It is about 240 KB.
 
 ## 2. Start with the meter switched off
 
@@ -43,7 +43,7 @@ when you press POWER.
 
 ## 7. Copy the .bin onto the drive
 
-Drag `zt-dq02-1.2.0.bin` onto the drive, or copy and paste it. Don't rename it to anything other
+Drag `zt-dq02-1.3.0.bin` onto the drive, or copy and paste it. Don't rename it to anything other
 than a `.bin` file.
 
 ![Drag the .bin onto the drive](docs/img/install/6-drag.png)
@@ -83,7 +83,7 @@ Download the archive for your system from the same release:
   - The window needs OpenGL 2.1.
 - **Windows** (`zoyi-dq02-windows-amd64.zip`): unpack it and run `zoyi-dq02-gui.exe`. Windows 10
   and 11 have the USB serial driver built in.
-- **Python**: `pip install zoyi_dq02-1.2.0-py3-none-any.whl` (from the release), or
+- **Python**: `pip install zoyi_dq02-1.3.0-py3-none-any.whl` (from the release), or
   `pip install ./sdk/python` from a checkout.
 
 The meter appears as a serial port with USB id 2E3C:5740. The programs find it by themselves. See

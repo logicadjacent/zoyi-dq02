@@ -55,3 +55,22 @@ void fmt_value(float v, unit_t u, int digits, char *num, size_t nn, char *unit, 
     if (num[0] == '-' && strspn(num + 1, "0.") == strlen(num + 1)) memmove(num, num + 1, strlen(num));
     snprintf(unit, nu, "%s", r[k].name);
 }
+
+void fmt_si(char *b, size_t n, float v, const char *unit, int digits)
+{
+    static const char *const pre[] = { "n", "µ", "m", "", "k", "M", "G" };
+    if (!isfinite(v)) { snprintf(b, n, "----%s", unit); return; }
+    float a = fabsf(v);
+    int e = 3;
+    if (a > 0) {
+        while (a >= 1000.0f && e < 6) { a /= 1000.0f; e++; }
+        while (a < 1.0f && e > 0) { a *= 1000.0f; e--; }
+    }
+    int id = a >= 100.0f ? 3 : a >= 10.0f ? 2 : 1;
+    int d = digits - id < 0 ? 0 : digits - id;
+    const float r = floorf(a * powf(10.0f, (float)d) + 0.5f) / powf(10.0f, (float)d);
+    if (r >= 1000.0f && e < 6) { a = r / 1000.0f; e++; d = digits - 1; }         /* 999.96 -> 1.000k */
+    else if (id < 3 && r >= (id == 1 ? 10.0f : 100.0f)) { id++; d = digits - id < 0 ? 0 : digits - id; }
+    if (d < 0) d = 0;
+    snprintf(b, n, "%s%.*f%s%s", v < 0 && r > 0 ? "-" : "", d, (double)a, pre[e], unit);
+}
